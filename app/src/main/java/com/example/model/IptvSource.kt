@@ -22,5 +22,8 @@ data class IptvSource(
     val movieCount: Int = 0,
     val seriesCount: Int = 0,
     val expirationDate: String? = null,
-    val statusText: String? = null
+    val statusText: String? = null,
+    val accountStatus: String? = null,
+    val maxConnections: Int? = null,
+    val activeConnections: Int? = null
 )
