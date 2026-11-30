@@ -67,6 +67,7 @@ data class AppStrings(
     val m3uTab: String,
     val xtreamTab: String,
     val savedTab: String,
+    val profileTab: String,
     val serverUrl: String,
     val username: String,
     val password: String,
@@ -106,7 +107,26 @@ data class AppStrings(
     val historySubtitle: String,
     val historyBadge: String,
     val savedTitles: String,
-    val updatePlaylist: String
+    val updatePlaylist: String,
+    // Account Profile & Subscription Expiry Strings
+    val accountProfileTitle: String,
+    val accountProfileSubtitle: String,
+    val subscriptionStatusLabel: String,
+    val expirationDateLabel: String,
+    val connectionsLimitLabel: String,
+    val serverSourceLabel: String,
+    val activeOfMaxFormat: String,
+    val maxAllowedFormat: String,
+    val unlimitedLabel: String,
+    val notProvidedByM3u: String,
+    val m3uMetadataNotice: String,
+    val singleConnectionNoticeTitle: String,
+    val singleConnectionNoticeDesc: String,
+    val subExpiredTitle: String,
+    val subExpiresTodayTitle: String,
+    val subDaysLeftTitleFormat: String,
+    val subExpiryBodyFormat: String,
+    val gotItButton: String
 )
 
 data class SupportedLanguage(
@@ -179,6 +199,7 @@ val EnglishStrings = AppStrings(
     m3uTab = "M3U Playlist",
     xtreamTab = "Xtream Codes API",
     savedTab = "Saved Providers",
+    profileTab = "Profile",
     serverUrl = "Server URL (http://...)",
     username = "Username",
     password = "Password",
@@ -218,7 +239,25 @@ val EnglishStrings = AppStrings(
     historySubtitle = "Recently watched movies & TV series",
     historyBadge = "WATCH LOG",
     savedTitles = "Saved Titles",
-    updatePlaylist = "Update"
+    updatePlaylist = "Update",
+    accountProfileTitle = "Account & Subscription Profile",
+    accountProfileSubtitle = "Active subscription details, expiration date, and connection limits",
+    subscriptionStatusLabel = "Subscription Status",
+    expirationDateLabel = "Expiration Date",
+    connectionsLimitLabel = "Connections Limit",
+    serverSourceLabel = "Server / Source",
+    activeOfMaxFormat = "%d active / %d max",
+    maxAllowedFormat = "%d max allowed",
+    unlimitedLabel = "Unlimited",
+    notProvidedByM3u = "Not provided by M3U",
+    m3uMetadataNotice = "Standard M3U playlists do not include expiry or connection metadata; these fields populate automatically for Xtream accounts.",
+    singleConnectionNoticeTitle = "Multi-View Connection Notice",
+    singleConnectionNoticeDesc = "Your current plan allows 1 concurrent connection. Opening multiple streams simultaneously from this provider may cause the server to pause one stream. Mix with another M3U source for smooth Multi-View.",
+    subExpiredTitle = "Your IPTV Subscription Has Expired",
+    subExpiresTodayTitle = "Your Subscription Expires Today!",
+    subDaysLeftTitleFormat = "%d Days Left on Your Subscription",
+    subExpiryBodyFormat = "Your subscription for (%s) expires on %s.\n\nPlease contact your service provider to renew your subscription before service interruption.",
+    gotItButton = "Got It"
 )
 
 val ArabicStrings = AppStrings(
@@ -284,6 +323,7 @@ val ArabicStrings = AppStrings(
     m3uTab = "ملف M3U",
     xtreamTab = "إكستريم كود (Xtream)",
     savedTab = "الاشتراكات المحفوظة",
+    profileTab = "البروفايل",
     serverUrl = "رابط السيرفر (Server URL)",
     username = "اسم المستخدم",
     password = "كلمة المرور",
@@ -323,7 +363,25 @@ val ArabicStrings = AppStrings(
     historySubtitle = "الأفلام والمسلسلات التي شاهدتها مؤخراً",
     historyBadge = "المشاهدات",
     savedTitles = "عنصر محفوظ",
-    updatePlaylist = "تحديث"
+    updatePlaylist = "تحديث",
+    accountProfileTitle = "معلومات الحساب والاشتراك",
+    accountProfileSubtitle = "تفاصيل الاشتراك النشط، تاريخ الانتهاء، وحدود الاتصالات المتزامنة",
+    subscriptionStatusLabel = "حالة الاشتراك",
+    expirationDateLabel = "تاريخ الانتهاء",
+    connectionsLimitLabel = "عدد الاتصالات (الأجهزة)",
+    serverSourceLabel = "السيرفر / المصدر",
+    activeOfMaxFormat = "%d نشط من أصل %d مسموح",
+    maxAllowedFormat = "%d اتصال مسموح",
+    unlimitedLabel = "غير محدود",
+    notProvidedByM3u = "غير متوفر من رابط M3U",
+    m3uMetadataNotice = "قوائم M3U القياسية لا ترسل بيانات انتهاء الاشتراك أو عدد الأجهزة؛ تتوفر هذه المعلومات تلقائياً لاشتراكات Xtream.",
+    singleConnectionNoticeTitle = "ملاحظة حول تعدد الشاشات (Multi-View)",
+    singleConnectionNoticeDesc = "اشتراكك الحالي يدعم اتصالاً واحداً فقط (1 Connection). تشغيل قناتين في نفس الوقت من نفس المصدر قد يؤدي لإيقاف أحد البثين من السيرفر؛ ادمجه مع قائمة M3U أخرى لتشغيل تعدد الشاشات بسلاسة.",
+    subExpiredTitle = "انتهى اشتراك IPTV الخاص بك",
+    subExpiresTodayTitle = "اشتراكك ينتهي اليوم!",
+    subDaysLeftTitleFormat = "باقي %d يوم على انتهاء اشتراكك",
+    subExpiryBodyFormat = "اشتراكك في (%s) ينتهي بتاريخ %s.\n\nيرجى التواصل مع مزود الخدمة الخاص بك لتجديد الاشتراك قبل توقف البث.",
+    gotItButton = "حسناً، فهمت"
 )
 
 val ChineseStrings = AppStrings(
@@ -389,6 +447,7 @@ val ChineseStrings = AppStrings(
     m3uTab = "M3U 播放列表",
     xtreamTab = "Xtream Codes API",
     savedTab = "已保存的源",
+    profileTab = "账户资料",
     serverUrl = "服务器地址 (http://...)",
     username = "用户名",
     password = "密码",
@@ -428,7 +487,25 @@ val ChineseStrings = AppStrings(
     historySubtitle = "最近观看的电影和剧集",
     historyBadge = "观看记录",
     savedTitles = "个已保存项目",
-    updatePlaylist = "更新"
+    updatePlaylist = "更新",
+    accountProfileTitle = "账户与订阅详情",
+    accountProfileSubtitle = "当前订阅状态、到期日期及并发连接数限制",
+    subscriptionStatusLabel = "订阅状态",
+    expirationDateLabel = "到期日期",
+    connectionsLimitLabel = "连接数限制",
+    serverSourceLabel = "服务器 / 来源",
+    activeOfMaxFormat = "%d 个活跃 / 最多 %d 个",
+    maxAllowedFormat = "最多允许 %d 个连接",
+    unlimitedLabel = "无限制",
+    notProvidedByM3u = "M3U 链接未提供",
+    m3uMetadataNotice = "标准 M3U 播放列表不包含到期日期或连接数信息；使用 Xtream 账户时将自动显示。",
+    singleConnectionNoticeTitle = "多屏同看连接提示",
+    singleConnectionNoticeDesc = "您当前的套餐仅支持 1 个并发连接。同时打开同一来源的多个频道可能会导致服务器暂停其中一个画面；建议搭配其他 M3U 源使用多屏功能。",
+    subExpiredTitle = "您的 IPTV 订阅已过期",
+    subExpiresTodayTitle = "您的订阅将于今天到期！",
+    subDaysLeftTitleFormat = "您的订阅还剩 %d 天",
+    subExpiryBodyFormat = "您在 (%s) 的订阅将于 %s 到期。\n\n请联系您的服务提供商续费，以免影响观看。",
+    gotItButton = "知道了"
 )
 
 val JapaneseStrings = AppStrings(
@@ -494,6 +571,7 @@ val JapaneseStrings = AppStrings(
     m3uTab = "M3U プレイリスト",
     xtreamTab = "Xtream Codes API",
     savedTab = "保存済みプロバイダー",
+    profileTab = "プロフィール",
     serverUrl = "サーバーURL (http://...)",
     username = "ユーザー名",
     password = "パスワード",
@@ -533,7 +611,25 @@ val JapaneseStrings = AppStrings(
     historySubtitle = "最近視聴した映画やシリーズ",
     historyBadge = "視聴ログ",
     savedTitles = "件の保存済み作品",
-    updatePlaylist = "更新"
+    updatePlaylist = "更新",
+    accountProfileTitle = "アカウント・契約プロフィール",
+    accountProfileSubtitle = "有効な契約状況、有効期限、同時接続数の上限",
+    subscriptionStatusLabel = "契約ステータス",
+    expirationDateLabel = "有効期限",
+    connectionsLimitLabel = "同時接続数上限",
+    serverSourceLabel = "サーバー / ソース",
+    activeOfMaxFormat = "%d 接続中 / 最大 %d",
+    maxAllowedFormat = "最大 %d 接続まで許可",
+    unlimitedLabel = "無制限",
+    notProvidedByM3u = "M3U では提供されません",
+    m3uMetadataNotice = "標準の M3U プレイリストには有効期限や接続数情報が含まれません。Xtream アカウントでは自動的に表示されます。",
+    singleConnectionNoticeTitle = "マルチビュー接続に関する注意",
+    singleConnectionNoticeDesc = "現在のプランは同時接続 1 台のみ対応しています。同じソースから複数チャンネルを同時に開くと片方が停止する場合があります。別の M3U ソースと組み合わせてご利用ください。",
+    subExpiredTitle = "IPTV サブスクリプションの有効期限が切れました",
+    subExpiresTodayTitle = "サブスクリプションの期限は本日までです！",
+    subDaysLeftTitleFormat = "サブスクリプションの残り日数: %d 日",
+    subExpiryBodyFormat = "(%s) のサブスクリプションは %s に期限切れとなります。\n\n視聴が停止する前にサービスプロバイダーへ更新をご連絡ください。",
+    gotItButton = "了解"
 )
 
 val FrenchStrings = AppStrings(
@@ -599,6 +695,7 @@ val FrenchStrings = AppStrings(
     m3uTab = "Playlist M3U",
     xtreamTab = "API Xtream Codes",
     savedTab = "Fournisseurs enregistrés",
+    profileTab = "Profil",
     serverUrl = "URL du serveur (http://...)",
     username = "Nom d'utilisateur",
     password = "Mot de passe",
@@ -638,7 +735,25 @@ val FrenchStrings = AppStrings(
     historySubtitle = "Films et séries regardés récemment",
     historyBadge = "JOURNAL",
     savedTitles = "Titres enregistrés",
-    updatePlaylist = "Actualiser"
+    updatePlaylist = "Actualiser",
+    accountProfileTitle = "Profil du compte et abonnement",
+    accountProfileSubtitle = "Détails de l'abonnement actif, date d'expiration et limite de connexions",
+    subscriptionStatusLabel = "Statut de l'abonnement",
+    expirationDateLabel = "Date d'expiration",
+    connectionsLimitLabel = "Limite de connexions",
+    serverSourceLabel = "Serveur / Source",
+    activeOfMaxFormat = "%d actif(s) / %d max",
+    maxAllowedFormat = "%d connexion(s) max",
+    unlimitedLabel = "Illimité",
+    notProvidedByM3u = "Non fourni par M3U",
+    m3uMetadataNotice = "Les playlists M3U standard n'incluent pas la date d'expiration ni le nombre de connexions ; ces informations s'affichent automatiquement pour les comptes Xtream.",
+    singleConnectionNoticeTitle = "Avis sur les connexions Multi-Vues",
+    singleConnectionNoticeDesc = "Votre abonnement actuel autorise 1 seule connexion simultanée. L'ouverture de plusieurs chaînes depuis ce fournisseur peut interrompre un flux. Mélangez avec une autre source M3U pour le Multi-Vues.",
+    subExpiredTitle = "Votre abonnement IPTV a expiré",
+    subExpiresTodayTitle = "Votre abonnement expire aujourd'hui !",
+    subDaysLeftTitleFormat = "%d jours restants sur votre abonnement",
+    subExpiryBodyFormat = "Votre abonnement pour (%s) expire le %s.\n\nVeuillez contacter votre fournisseur de services pour renouveler votre abonnement avant l'interruption.",
+    gotItButton = "Compris"
 )
 
 val SpanishStrings = AppStrings(
@@ -704,6 +819,7 @@ val SpanishStrings = AppStrings(
     m3uTab = "Lista M3U",
     xtreamTab = "API Xtream Codes",
     savedTab = "Proveedores guardados",
+    profileTab = "Perfil",
     serverUrl = "URL del servidor (http://...)",
     username = "Usuario",
     password = "Contraseña",
@@ -743,7 +859,25 @@ val SpanishStrings = AppStrings(
     historySubtitle = "Películas y series vistas recientemente",
     historyBadge = "REGISTRO",
     savedTitles = "Títulos guardados",
-    updatePlaylist = "Actualizar"
+    updatePlaylist = "Actualizar",
+    accountProfileTitle = "Perfil de cuenta y suscripción",
+    accountProfileSubtitle = "Detalles de suscripción activa, fecha de vencimiento y límite de conexiones",
+    subscriptionStatusLabel = "Estado de suscripción",
+    expirationDateLabel = "Fecha de vencimiento",
+    connectionsLimitLabel = "Límite de conexiones",
+    serverSourceLabel = "Servidor / Fuente",
+    activeOfMaxFormat = "%d activas / %d máx.",
+    maxAllowedFormat = "%d conexiones máx.",
+    unlimitedLabel = "Ilimitado",
+    notProvidedByM3u = "No proporcionado por M3U",
+    m3uMetadataNotice = "Las listas M3U estándar no incluyen fecha de vencimiento ni límite de conexiones; estos datos aparecen automáticamente en cuentas Xtream.",
+    singleConnectionNoticeTitle = "Aviso de conexión Multi-Vista",
+    singleConnectionNoticeDesc = "Tu plan actual permite 1 conexión simultánea. Abrir varios canales a la vez desde este proveedor puede pausar una transmisión. Combínalo con otra fuente M3U para Multi-Vista.",
+    subExpiredTitle = "Tu suscripción IPTV ha caducado",
+    subExpiresTodayTitle = "¡Tu suscripción vence hoy!",
+    subDaysLeftTitleFormat = "Quedan %d días en tu suscripción",
+    subExpiryBodyFormat = "Tu suscripción para (%s) vence el %s.\n\nPor favor, contacta a tu proveedor de servicios para renovar antes de que se interrumpa el servicio.",
+    gotItButton = "Entendido"
 )
 
 val TurkishStrings = AppStrings(
@@ -809,6 +943,7 @@ val TurkishStrings = AppStrings(
     m3uTab = "M3U Listesi",
     xtreamTab = "Xtream Codes API",
     savedTab = "Kayıtlı Sağlayıcılar",
+    profileTab = "Profil",
     serverUrl = "Sunucu URL (http://...)",
     username = "Kullanıcı Adı",
     password = "Şifre",
@@ -848,7 +983,25 @@ val TurkishStrings = AppStrings(
     historySubtitle = "Son izlenen filmler ve diziler",
     historyBadge = "İZLEME KAYDI",
     savedTitles = "Kayıtlı İçerik",
-    updatePlaylist = "Güncelle"
+    updatePlaylist = "Güncelle",
+    accountProfileTitle = "Hesap ve Abonelik Profili",
+    accountProfileSubtitle = "Aktif abonelik detayları, bitiş tarihi ve eşzamanlı bağlantı limiti",
+    subscriptionStatusLabel = "Abonelik Durumu",
+    expirationDateLabel = "Bitiş Tarihi",
+    connectionsLimitLabel = "Bağlantı Limiti",
+    serverSourceLabel = "Sunucu / Kaynak",
+    activeOfMaxFormat = "%d aktif / en fazla %d",
+    maxAllowedFormat = "En fazla %d bağlantı",
+    unlimitedLabel = "Sınırsız",
+    notProvidedByM3u = "M3U tarafından sağlanmıyor",
+    m3uMetadataNotice = "Standart M3U listeleri bitiş tarihi veya bağlantı sayısı bilgisi içermez; bu bilgiler Xtream hesapları için otomatik gösterilir.",
+    singleConnectionNoticeTitle = "Çoklu Ekran Bağlantı Uyarısı",
+    singleConnectionNoticeDesc = "Mevcut paketiniz yalnızca 1 eşzamanlı bağlantıya izin veriyor. Aynı kaynaktan birden fazla kanal açmak yayınlardan birini durdurabilir; sorunsuz Çoklu Ekran için başka bir M3U kaynağıyla birleştirin.",
+    subExpiredTitle = "IPTV Aboneliğinizin Süresi Doldu",
+    subExpiresTodayTitle = "Aboneliğiniz Bugün Sona Eriyor!",
+    subDaysLeftTitleFormat = "Aboneliğinizin Bitmesine %d Gün Kaldı",
+    subExpiryBodyFormat = "(%s) aboneliğiniz %s tarihinde sona eriyor.\n\nYayın kesintisi yaşamamak için lütfen hizmet sağlayıcınızla iletişime geçerek aboneliğinizi yenileyin.",
+    gotItButton = "Anladım"
 )
 
 val UrduStrings = AppStrings(
@@ -914,6 +1067,7 @@ val UrduStrings = AppStrings(
     m3uTab = "M3U پلے لسٹ",
     xtreamTab = "Xtream Codes API",
     savedTab = "محفوظ کردہ ذرائع",
+    profileTab = "پروفائل",
     serverUrl = "سرور URL (http://...)",
     username = "صارف نام",
     password = "پاس ورڈ",
@@ -953,7 +1107,25 @@ val UrduStrings = AppStrings(
     historySubtitle = "حال ہی میں دیکھی گئی فلمیں اور سیریز",
     historyBadge = "واچ لاگ",
     savedTitles = "محفوظ کردہ عنوانات",
-    updatePlaylist = "اپ ڈیٹ"
+    updatePlaylist = "اپ ڈیٹ",
+    accountProfileTitle = "اکاؤنٹ اور سبسکرپشن پروفائل",
+    accountProfileSubtitle = "فعال سبسکرپشن کی تفصیلات، اختتامی تاریخ اور کنکشن کی حد",
+    subscriptionStatusLabel = "سبسکرپشن کی حیثیت",
+    expirationDateLabel = "اختتامی تاریخ",
+    connectionsLimitLabel = "کنکشن کی حد",
+    serverSourceLabel = "سرور / ذریعہ",
+    activeOfMaxFormat = "%d فعال / زیادہ سے زیادہ %d",
+    maxAllowedFormat = "زیادہ سے زیادہ %d کنکشن",
+    unlimitedLabel = "لامحدود",
+    notProvidedByM3u = "M3U لنک سے دستیاب نہیں",
+    m3uMetadataNotice = "معیاری M3U پلے لسٹس میں اختتامی تاریخ یا کنکشن کی معلومات شامل نہیں ہوتیں؛ یہ تفصیلات Xtream اکاؤنٹس کے لیے خودکار طور پر ظاہر ہوتی ہیں۔",
+    singleConnectionNoticeTitle = "ملٹی ویو کنکشن نوٹس",
+    singleConnectionNoticeDesc = "آپ کا موجودہ پلان صرف 1 کنکشن کی اجازت دیتا ہے۔ ایک ہی ذریعہ سے بیک وقت متعدد چینلز چلانے سے ایک نشریات رک سکتی ہے؛ بہتر ملٹی ویو کے لیے کسی دوسرے M3U ذریعہ کے ساتھ ملا کر چلائیں۔",
+    subExpiredTitle = "آپ کی IPTV سبسکرپشن ختم ہو گئی ہے",
+    subExpiresTodayTitle = "آپ کی سبسکرپشن آج ختم ہو رہی ہے!",
+    subDaysLeftTitleFormat = "آپ کی سبسکرپشن میں %d دن باقی ہیں",
+    subExpiryBodyFormat = "(%s) کے لیے آپ کی سبسکرپشن %s کو ختم ہو رہی ہے۔\n\nسروس بند ہونے سے پہلے تجدید کے لیے براہ کرم اپنے سروس فراہم کنندہ سے رابطہ کریں۔",
+    gotItButton = "ٹھیک ہے، سمجھ گیا"
 )
 
 val RussianStrings = AppStrings(
@@ -1019,6 +1191,7 @@ val RussianStrings = AppStrings(
     m3uTab = "Плейлист M3U",
     xtreamTab = "Xtream Codes API",
     savedTab = "Сохранённые",
+    profileTab = "Профиль",
     serverUrl = "URL сервера (http://...)",
     username = "Имя пользователя",
     password = "Пароль",
@@ -1058,7 +1231,25 @@ val RussianStrings = AppStrings(
     historySubtitle = "Недавно просмотренные фильмы и сериалы",
     historyBadge = "ЖУРНАЛ",
     savedTitles = "Сохранённых",
-    updatePlaylist = "Обновить"
+    updatePlaylist = "Обновить",
+    accountProfileTitle = "Профиль аккаунта и подписки",
+    accountProfileSubtitle = "Детали активной подписки, срок действия и лимит подключений",
+    subscriptionStatusLabel = "Статус подписки",
+    expirationDateLabel = "Дата окончания",
+    connectionsLimitLabel = "Лимит подключений",
+    serverSourceLabel = "Сервер / Источник",
+    activeOfMaxFormat = "%d активн. / %d макс.",
+    maxAllowedFormat = "Макс. подключений: %d",
+    unlimitedLabel = "Безлимитно",
+    notProvidedByM3u = "Не указано в M3U",
+    m3uMetadataNotice = "Стандартные плейлисты M3U не содержат данных о сроке действия и лимите подключений; эти поля заполняются автоматически для аккаунтов Xtream.",
+    singleConnectionNoticeTitle = "Уведомление о мультиэкране",
+    singleConnectionNoticeDesc = "Ваш текущий тариф допускает только 1 одновременное подключение. Запуск нескольких каналов из одного источника может остановить один из потоков; используйте другой источник M3U для мультиэкрана.",
+    subExpiredTitle = "Срок действия вашей подписки IPTV истёк",
+    subExpiresTodayTitle = "Ваша подписка истекает сегодня!",
+    subDaysLeftTitleFormat = "До окончания подписки осталось %d дн.",
+    subExpiryBodyFormat = "Ваша подписка для (%s) истекает %s.\n\nПожалуйста, свяжитесь с вашим провайдером для продления подписки до отключения вещания.",
+    gotItButton = "Понятно"
 )
 
 val PortugueseStrings = AppStrings(
@@ -1124,6 +1315,7 @@ val PortugueseStrings = AppStrings(
     m3uTab = "Playlist M3U",
     xtreamTab = "API Xtream Codes",
     savedTab = "Provedores salvos",
+    profileTab = "Perfil",
     serverUrl = "URL do servidor (http://...)",
     username = "Usuário",
     password = "Senha",
@@ -1163,7 +1355,25 @@ val PortugueseStrings = AppStrings(
     historySubtitle = "Filmes e séries assistidos recentemente",
     historyBadge = "REGISTRO",
     savedTitles = "Títulos salvos",
-    updatePlaylist = "Atualizar"
+    updatePlaylist = "Atualizar",
+    accountProfileTitle = "Perfil da conta e assinatura",
+    accountProfileSubtitle = "Detalhes da assinatura ativa, data de validade e limite de conexões",
+    subscriptionStatusLabel = "Status da assinatura",
+    expirationDateLabel = "Data de validade",
+    connectionsLimitLabel = "Limite de conexões",
+    serverSourceLabel = "Servidor / Fonte",
+    activeOfMaxFormat = "%d ativas / %d máx.",
+    maxAllowedFormat = "%d conexões máx.",
+    unlimitedLabel = "Ilimitado",
+    notProvidedByM3u = "Não fornecido por M3U",
+    m3uMetadataNotice = "Playlists M3U padrão não incluem data de validade ou limite de conexões; esses dados aparecem automaticamente para contas Xtream.",
+    singleConnectionNoticeTitle = "Aviso de conexão Multi-Tela",
+    singleConnectionNoticeDesc = "Seu plano atual permite apenas 1 conexão simultânea. Abrir vários canais ao mesmo tempo deste provedor pode pausar uma transmissão. Combine com outra fonte M3U para Multi-Tela.",
+    subExpiredTitle = "Sua assinatura IPTV expirou",
+    subExpiresTodayTitle = "Sua assinatura expira hoje!",
+    subDaysLeftTitleFormat = "Restam %d dias na sua assinatura",
+    subExpiryBodyFormat = "Sua assinatura para (%s) expira em %s.\n\nEntre em contato com seu provedor de serviços para renovar antes da interrupção.",
+    gotItButton = "Entendi"
 )
 
 val PolishStrings = AppStrings(
@@ -1229,6 +1439,7 @@ val PolishStrings = AppStrings(
     m3uTab = "Lista M3U",
     xtreamTab = "Xtream Codes API",
     savedTab = "Zapisani dostawcy",
+    profileTab = "Profil",
     serverUrl = "Adres serwera (http://...)",
     username = "Nazwa użytkownika",
     password = "Hasło",
@@ -1268,7 +1479,25 @@ val PolishStrings = AppStrings(
     historySubtitle = "Ostatnio oglądane filmy i seriale",
     historyBadge = "HISTORIA",
     savedTitles = "Zapisanych tytułów",
-    updatePlaylist = "Aktualizuj"
+    updatePlaylist = "Aktualizuj",
+    accountProfileTitle = "Profil konta i subskrypcji",
+    accountProfileSubtitle = "Szczegóły aktywnej subskrypcji, data wygaśnięcia i limit połączeń",
+    subscriptionStatusLabel = "Status subskrypcji",
+    expirationDateLabel = "Data wygaśnięcia",
+    connectionsLimitLabel = "Limit połączeń",
+    serverSourceLabel = "Serwer / Źródło",
+    activeOfMaxFormat = "%d aktywne / maks. %d",
+    maxAllowedFormat = "Maks. %d połączeń",
+    unlimitedLabel = "Bez limitu",
+    notProvidedByM3u = "Brak danych w M3U",
+    m3uMetadataNotice = "Standardowe listy M3U nie zawierają daty wygaśnięcia ani limitu połączeń; te informacje pojawiają się automatycznie dla kont Xtream.",
+    singleConnectionNoticeTitle = "Informacja o połączeniach Multi-View",
+    singleConnectionNoticeDesc = "Twój obecny plan zezwala na 1 jednoczesne połączenie. Otwarcie wielu kanałów z tego samego źródła może wstrzymać jeden strumień; połącz z innym źródłem M3U dla płynnego Multi-View.",
+    subExpiredTitle = "Twoja subskrypcja IPTV wygasła",
+    subExpiresTodayTitle = "Twoja subskrypcja wygasa dzisiaj!",
+    subDaysLeftTitleFormat = "Pozostało %d dni subskrypcji",
+    subExpiryBodyFormat = "Twoja subskrypcja dla (%s) wygasa dnia %s.\n\nSkontaktuj się ze swoim dostawcą usług, aby odnowić subskrypcję przed przerwaniem działania.",
+    gotItButton = "Rozumiem"
 )
 
 fun getAppStrings(language: String): AppStrings {
