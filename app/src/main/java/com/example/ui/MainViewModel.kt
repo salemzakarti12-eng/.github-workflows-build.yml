@@ -11,7 +11,13 @@ import com.example.model.IptvType
 import com.example.model.PlayerUiState
 import com.example.model.SeriesDetails
 import com.example.model.SeriesEpisode
+import com.example.model.SourceType
+import com.example.parser.XtreamCodesClient
 import com.example.player.ExoPlayerManager
+import com.example.ui.locale.getAppStrings
+import java.util.Locale
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +43,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val repository = IptvRepository(application)
     val playerManager = ExoPlayerManager(application, viewModelScope)
+    private val xtreamStatusChecker = XtreamCodesClient()
+    private var connectionCheckJob: Job? = null
 
     private val _currentScreen = MutableStateFlow(Screen.DASHBOARD)
     val currentScreen: StateFlow<Screen> = _currentScreen.asStateFlow()
@@ -48,6 +56,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _multiViewInitialChannel = MutableStateFlow<IptvItem?>(null)
     val multiViewInitialChannel: StateFlow<IptvItem?> = _multiViewInitialChannel.asStateFlow()
+
+    private val _connectionWarningMessage = MutableStateFlow<String?>(null)
+    val connectionWarningMessage: StateFlow<String?> = _connectionWarningMessage.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -74,6 +85,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val statusMessage: StateFlow<String?> = repository.statusMessage
     val playerUiState: StateFlow<PlayerUiState> = playerManager.uiState
     val currentLanguage: StateFlow<String> = repository.appLanguage
+
+    init {
+        viewModelScope.launch {
+            var lastCheckedError: String? = null
+            playerUiState.collect { state ->
+                val err = state.errorMessage
+                if (err != null && err != lastCheckedError) {
+                    lastCheckedError = err
+                    verifyConcurrentUsage(isMultiView = false, delayMs = 250L)
+                } else if (err == null) {
+                    lastCheckedError = null
+                }
+            }
+        }
+    }
+
+    fun dismissConnectionWarning() {
+        _connectionWarningMessage.value = null
+    }
+
+    private fun verifyConcurrentUsage(isMultiView: Boolean = false, delayMs: Long = 1600L) {
+        val src = activeSource.value ?: return
+        if (src.type != SourceType.XTREAM_CODES) return
+        val strings = getAppStrings(currentLanguage.value)
+
+        if (isMultiView && src.maxConnections == 1) {
+            _connectionWarningMessage.value = strings.singleConnectionNoticeDesc
+            return
+        }
+
+        connectionCheckJob?.cancel()
+        connectionCheckJob = viewModelScope.launch {
+            delay(delayMs)
+            val status = xtreamStatusChecker.checkConnectionStatus(
+                serverUrl = src.serverUrl,
+                username = src.username,
+                password = src.password
+            ) ?: return@launch
+
+            val isOverLimit = if (isMultiView) {
+                status.activeConnections > status.maxConnections || status.maxConnections <= 1
+            } else {
+                status.activeConnections > status.maxConnections
+            }
+
+            if (isOverLimit) {
+                _connectionWarningMessage.value = String.format(
+                    Locale.US,
+                    strings.concurrentConnectionWarningFormat,
+                    status.activeConnections,
+                    status.maxConnections
+                )
+            }
+        }
+    }
 
     fun setLanguage(lang: String) {
         repository.setAppLanguage(lang)
@@ -215,10 +281,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playerManager.stop()
         _multiViewInitialChannel.value = initialChannel
         navigateTo(Screen.MULTI_VIEW)
+        verifyConcurrentUsage(isMultiView = true)
     }
 
     fun handleBackPress(): Boolean {
         if (_currentScreen.value == Screen.MULTI_VIEW) {
+            _connectionWarningMessage.value = null
             val previous = _screenHistory.removeLastOrNull() ?: Screen.LIVE_CHANNELS
             _currentScreen.value = if (previous == Screen.PLAYER) Screen.LIVE_CHANNELS else previous
             return true
@@ -229,6 +297,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 playerManager.closeQuickChannelList()
                 return true
             }
+            _connectionWarningMessage.value = null
             val previous = _screenHistory.removeLastOrNull() ?: _lastBrowseScreen.value
             _currentScreen.value = previous
             return true
@@ -298,6 +367,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.recordRecentlyWatched(normalizedItem)
         playerManager.playItem(normalizedItem)
         navigateTo(Screen.PLAYER)
+        verifyConcurrentUsage(isMultiView = false)
     }
 
     fun openSeriesDetail(item: IptvItem) {
