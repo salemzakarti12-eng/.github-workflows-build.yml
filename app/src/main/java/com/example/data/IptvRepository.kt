@@ -109,7 +109,6 @@ class IptvRepository(context: Context) {
     private fun isItemFavorite(type: IptvType, itemId: String, favs: Set<String> = _favorites.value): Boolean {
         val scopedKey = favKey(type, itemId)
         if (favs.contains(scopedKey)) return true
-        // Fallback for legacy un-prefixed IDs that don't carry "::"
         if (!itemId.contains("::") && favs.contains(itemId)) {
             val hasAnyScopedForType = favs.any { it.startsWith("${type.name}::") }
             return !hasAnyScopedForType
@@ -269,7 +268,10 @@ class IptvRepository(context: Context) {
                             channelCount = obj.optInt("channelCount", 0),
                             movieCount = obj.optInt("movieCount", 0),
                             seriesCount = obj.optInt("seriesCount", 0),
-                            expirationDate = obj.optString("expirationDate", null)
+                            expirationDate = obj.optString("expirationDate", "").ifBlank { null },
+                            accountStatus = obj.optString("accountStatus", "").ifBlank { null },
+                            maxConnections = if (obj.has("maxConnections") && !obj.isNull("maxConnections")) obj.optInt("maxConnections") else null,
+                            activeConnections = if (obj.has("activeConnections") && !obj.isNull("activeConnections")) obj.optInt("activeConnections") else null
                         )
                     )
                 }
@@ -285,7 +287,8 @@ class IptvRepository(context: Context) {
                 channelCount = DemoStreams.demoChannels.size,
                 movieCount = DemoStreams.demoMovies.size,
                 seriesCount = DemoStreams.demoSeries.size,
-                expirationDate = "Permanent Demo"
+                expirationDate = "Permanent Demo",
+                accountStatus = "Active"
             )
             loadedSources.add(demo)
         }
@@ -435,6 +438,9 @@ class IptvRepository(context: Context) {
                 put("movieCount", source.movieCount)
                 put("seriesCount", source.seriesCount)
                 put("expirationDate", source.expirationDate ?: "")
+                put("accountStatus", source.accountStatus ?: "")
+                source.maxConnections?.let { put("maxConnections", it) }
+                source.activeConnections?.let { put("activeConnections", it) }
             }
             array.put(obj)
         }
@@ -552,6 +558,7 @@ class IptvRepository(context: Context) {
                 channelCount = lives.size,
                 movieCount = movs.size,
                 seriesCount = sers.size,
+                accountStatus = "Active",
                 statusText = if (isAr) "نشط" else "Active"
             )
             updateActiveSource(updated)
@@ -681,7 +688,6 @@ class IptvRepository(context: Context) {
                 val body = resp.body ?: throw Exception("Empty playlist stream")
                 val bufferedReader = body.byteStream().bufferedReader(Charsets.UTF_8)
 
-                // Extract url-tvg EPG link from #EXTM3U header if present
                 bufferedReader.mark(8192)
                 val firstLine = bufferedReader.readLine().orEmpty()
                 bufferedReader.reset()
@@ -748,10 +754,16 @@ class IptvRepository(context: Context) {
 
             val items: List<IptvItem>
             val expDate: String?
+            val accStatus: String?
+            val maxCons: Int?
+            val activeCons: Int?
 
             if (authResult.isSuccess && authResult.items.isNotEmpty()) {
                 items = authResult.items
                 expDate = authResult.expirationDate
+                accStatus = authResult.status.ifBlank { "Active" }
+                maxCons = authResult.maxConnections
+                activeCons = authResult.activeConnections
             } else {
                 if (!isBackgroundRefresh) {
                     _statusMessage.value = if (isAr) {
@@ -790,6 +802,9 @@ class IptvRepository(context: Context) {
                 }
                 items = loadedFallback
                 expDate = null
+                accStatus = "Active"
+                maxCons = null
+                activeCons = null
             }
 
             val live = items.filter { it.type == IptvType.LIVE_TV }
@@ -814,7 +829,10 @@ class IptvRepository(context: Context) {
                 channelCount = live.size,
                 movieCount = movs.size,
                 seriesCount = sers.size,
-                expirationDate = expDate,
+                expirationDate = expDate ?: existing?.expirationDate,
+                accountStatus = accStatus ?: existing?.accountStatus,
+                maxConnections = maxCons ?: existing?.maxConnections,
+                activeConnections = activeCons ?: existing?.activeConnections,
                 statusText = if (isAr) {
                     "متصل (%,d عنصر)".format(live.size + movs.size + sers.size)
                 } else {
@@ -924,6 +942,7 @@ class IptvRepository(context: Context) {
                 channelCount = live.size,
                 movieCount = movs.size,
                 seriesCount = sers.size,
+                accountStatus = "Active",
                 statusText = if (isAr) "نشط (%,d قناة)".format(items.size) else "Active (%,d streams)".format(items.size)
             )
 
