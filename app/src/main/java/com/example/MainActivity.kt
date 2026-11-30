@@ -169,6 +169,7 @@ import com.example.player.ExoPlayerManager
 import com.example.ui.MainViewModel
 import com.example.ui.Screen
 import com.example.ui.channelbrowser.ContentBrowserScreen
+import com.example.ui.components.ConnectionWarningBanner
 import com.example.ui.dashboard.DashboardScreen
 import com.example.ui.epg.EpgGuideScreen
 import com.example.ui.locale.AppLanguageManager
@@ -309,6 +310,7 @@ class MainActivity : ComponentActivity() {
                 showExitDialogState = false
             }
             screen == Screen.MULTI_VIEW -> {
+                mainViewModel.dismissConnectionWarning()
                 val target = if (lastBrowseScreenState == Screen.PLAYER || lastBrowseScreenState == Screen.MULTI_VIEW) {
                     Screen.LIVE_CHANNELS
                 } else {
@@ -317,6 +319,7 @@ class MainActivity : ComponentActivity() {
                 mainViewModel.navigateTo(target)
             }
             screen == Screen.PLAYER -> {
+                mainViewModel.dismissConnectionWarning()
                 mainViewModel.playerManager.closeQuickChannelList()
                 val target = if (lastBrowseScreenState == Screen.PLAYER || lastBrowseScreenState == Screen.MULTI_VIEW) {
                     Screen.DASHBOARD
@@ -472,6 +475,7 @@ fun HypnoStreamApp(
     val isSeriesLoading by viewModel.isSeriesLoading.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
+    val connectionWarning by viewModel.connectionWarningMessage.collectAsState()
 
     val favoriteItems = remember(recentlyWatched, favorites) {
         recentlyWatched.filter { item ->
@@ -774,45 +778,52 @@ fun HypnoStreamApp(
                         .border(BorderStroke(1.dp, Slate800))
                         .testTag("main_navigation_rail")
                 ) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    navItems.forEach { (screen, icon, label) ->
-                        val isSelected = displayedBrowseScreen == screen || (screen == Screen.SERIES && displayedBrowseScreen == Screen.SERIES_DETAIL)
-                        val navInteraction = remember { MutableInteractionSource() }
-                        val isNavFocused by navInteraction.collectIsFocusedAsState()
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 8.dp)
+                    ) {
+                        navItems.forEach { (screen, icon, label) ->
+                            val isSelected = displayedBrowseScreen == screen || (screen == Screen.SERIES && displayedBrowseScreen == Screen.SERIES_DETAIL)
+                            val navInteraction = remember { MutableInteractionSource() }
+                            val isNavFocused by navInteraction.collectIsFocusedAsState()
 
-                        NavigationRailItem(
-                            selected = isSelected,
-                            onClick = { viewModel.navigateTo(screen) },
-                            interactionSource = navInteraction,
-                            alwaysShowLabel = true,
-                            icon = {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = label,
-                                    tint = if (isNavFocused) PureWhite else if (isSelected) AccentCyan else Slate400,
-                                    modifier = Modifier.size(if (isNavFocused) 24.dp else 20.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = label,
-                                    fontSize = 10.sp,
-                                    fontWeight = if (isSelected || isNavFocused) FontWeight.Bold else FontWeight.SemiBold,
-                                    color = if (isNavFocused) PureWhite else if (isSelected) AccentCyan else Slate400,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            colors = navigationRailItemColors(),
-                            modifier = Modifier
-                                .padding(vertical = 2.dp)
-                                .border(
-                                    width = if (isNavFocused) 2.dp else 0.dp,
-                                    color = if (isNavFocused) AccentCyan else Color.Transparent,
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                        )
+                            NavigationRailItem(
+                                selected = isSelected,
+                                onClick = { viewModel.navigateTo(screen) },
+                                interactionSource = navInteraction,
+                                alwaysShowLabel = true,
+                                icon = {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = label,
+                                        tint = if (isNavFocused) PureWhite else if (isSelected) AccentCyan else Slate400,
+                                        modifier = Modifier.size(if (isNavFocused) 24.dp else 20.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (isSelected || isNavFocused) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (isNavFocused) PureWhite else if (isSelected) AccentCyan else Slate400,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = navigationRailItemColors(),
+                                modifier = Modifier
+                                    .padding(vertical = 2.dp)
+                                    .border(
+                                        width = if (isNavFocused) 2.dp else 0.dp,
+                                        color = if (isNavFocused) AccentCyan else Color.Transparent,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                            )
+                        }
                     }
                 }
 
@@ -955,6 +966,11 @@ fun HypnoStreamApp(
                 onBack = { performBack() }
             )
         }
+
+        ConnectionWarningBanner(
+            message = connectionWarning,
+            onDismiss = { viewModel.dismissConnectionWarning() }
+        )
 
         if (pendingResumeItem != null) {
             val targetItem = pendingResumeItem!!
