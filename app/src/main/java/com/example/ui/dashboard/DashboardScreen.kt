@@ -94,6 +94,8 @@ import com.example.ui.locale.LocalAppLanguage
 import com.example.ui.locale.LocalAppStrings
 import com.example.ui.locale.LocalMiniPlayerActive
 import com.example.ui.locale.isRtlLanguage
+import com.example.ui.sources.SubscriptionExpiryDialog
+import com.example.ui.sources.SubscriptionReminderManager
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentEmerald
 import com.example.ui.theme.AccentRed
@@ -140,6 +142,10 @@ fun DashboardScreen(
     val layoutDirection = if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
 
     var showDonationDialog by remember { mutableStateOf(false) }
+
+    var activeReminder by remember(activeSource?.id, activeSource?.expirationDate) {
+        mutableStateOf(SubscriptionReminderManager.checkReminder(context, activeSource))
+    }
 
     val positionPrefs = remember {
         context.getSharedPreferences("hypnostream_playback_positions", Context.MODE_PRIVATE)
@@ -413,6 +419,19 @@ fun DashboardScreen(
                 DonationDialog(
                     onDismiss = { showDonationDialog = false }
                 )
+            }
+
+            activeReminder?.let { reminder ->
+                activeSource?.let { src ->
+                    SubscriptionExpiryDialog(
+                        source = src,
+                        reminder = reminder,
+                        onDismiss = {
+                            SubscriptionReminderManager.dismissReminder(context, src, reminder)
+                            activeReminder = null
+                        }
+                    )
+                }
             }
         }
     }
