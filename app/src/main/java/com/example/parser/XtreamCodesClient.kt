@@ -31,6 +31,12 @@ data class XtreamAuthResult(
     val items: List<IptvItem> = emptyList()
 )
 
+data class XtreamConnectionStatus(
+    val activeConnections: Int,
+    val maxConnections: Int,
+    val status: String
+)
+
 class XtreamCodesClient(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -57,6 +63,59 @@ class XtreamCodesClient(
         val trimmed = raw.trim().removePrefix("\uFEFF")
         val firstBrace = trimmed.indexOfFirst { it == '{' || it == '[' }
         return if (firstBrace > 0) trimmed.substring(firstBrace) else trimmed
+    }
+
+    suspend fun checkConnectionStatus(
+        serverUrl: String,
+        username: String,
+        password: String
+    ): XtreamConnectionStatus? = withContext(Dispatchers.IO) {
+        val cleanUser = username.trim()
+        val cleanPass = password.trim()
+        var rawBase = serverUrl.trim()
+            .substringBefore("/player_api.php")
+            .substringBefore("/get.php")
+            .trimEnd('/')
+
+        if (!rawBase.startsWith("http://", ignoreCase = true) && !rawBase.startsWith("https://", ignoreCase = true)) {
+            rawBase = "http://$rawBase"
+        }
+
+        val uEnc = encodeParam(cleanUser)
+        val pEnc = encodeParam(cleanPass)
+        val authUrl = "$rawBase/player_api.php?username=$uEnc&password=$pEnc"
+
+        try {
+            val req = Request.Builder()
+                .url(authUrl)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "*/*")
+                .build()
+
+            client.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                val body = cleanJsonText(response.body?.string().orEmpty())
+                if (body.isEmpty() || !body.startsWith("{")) return@withContext null
+
+                val json = JSONObject(body)
+                val userInfo = json.optJSONObject("user_info") ?: json
+                val status = userInfo.optString("status", "Active")
+                val maxCons = userInfo.optString("max_connections", "").trim().toIntOrNull()
+                    ?: if (userInfo.has("max_connections")) userInfo.optInt("max_connections", -1).takeIf { it >= 0 } else null
+                val activeCons = userInfo.optString("active_cons", "").trim().toIntOrNull()
+                    ?: if (userInfo.has("active_cons")) userInfo.optInt("active_cons", -1).takeIf { it >= 0 } else null
+
+                if (maxCons != null && activeCons != null) {
+                    XtreamConnectionStatus(
+                        activeConnections = activeCons,
+                        maxConnections = maxCons,
+                        status = status
+                    )
+                } else null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     suspend fun authenticateAndLoad(
