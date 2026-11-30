@@ -27,29 +27,36 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.EventAvailable
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
@@ -64,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -125,7 +133,7 @@ fun SourcesScreen(
 
     var showDonationDialog by remember { mutableStateOf(false) }
 
-    // Dual Login Tabs: 0 = M3U URL, 1 = Xtream Codes API, 2 = Saved Providers
+    // Tabs: 0 = M3U URL, 1 = Xtream Codes API, 2 = Saved Providers, 3 = Account Profile
     var selectedTab by remember { mutableIntStateOf(0) }
 
     // M3U inputs
@@ -228,11 +236,12 @@ fun SourcesScreen(
                     )
                 }
 
-                // Dual Login Tabs (M3U URL | Xtream Codes API | Saved Sources)
-                TabRow(
+                // Navigation Tabs (M3U URL | Xtream Codes API | Saved Sources | Profile)
+                ScrollableTabRow(
                     selectedTabIndex = selectedTab,
                     containerColor = Slate900,
                     contentColor = AccentCyan,
+                    edgePadding = 12.dp,
                     indicator = { tabPositions ->
                         TabRowDefaults.SecondaryIndicator(
                             modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
@@ -305,6 +314,28 @@ fun SourcesScreen(
                         modifier = Modifier
                             .focusable(interactionSource = tab2Interaction)
                             .testTag("tab_saved_sources")
+                    )
+
+                    val tab3Interaction = remember { MutableInteractionSource() }
+                    val isTab3Focused by tab3Interaction.collectIsFocusedAsState()
+
+                    Tab(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
+                        interactionSource = tab3Interaction,
+                        text = {
+                            Text(
+                                text = if (isAr) "البروفايل" else "Profile",
+                                fontWeight = if (selectedTab == 3 || isTab3Focused) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selectedTab == 3 || isTab3Focused) AccentCyan else Slate400,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier
+                            .focusable(interactionSource = tab3Interaction)
+                            .testTag("tab_account_profile")
                     )
                 }
 
@@ -417,7 +448,6 @@ fun SourcesScreen(
                                 )
                             }
 
-                            // Smart M3U-to-Xtream Auto-Detection Banner
                             if (detectedXtream != null) {
                                 item {
                                     Card(
@@ -845,6 +875,90 @@ fun SourcesScreen(
                                 Spacer(modifier = Modifier.height(70.dp))
                             }
                         }
+
+                        3 -> {
+                            // TAB 3: ACCOUNT PROFILE & SUBSCRIPTION INFO
+                            item {
+                                Text(
+                                    text = if (isAr) "معلومات الحساب والاشتراك" else "Account & Subscription Profile",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PureWhite
+                                )
+                                Text(
+                                    text = if (isAr) {
+                                        "تفاصيل الاشتراك النشط، تاريخ الانتهاء، وحدود الاتصالات المتزامنة"
+                                    } else {
+                                        "Active subscription details, expiration date, and concurrent connection limits"
+                                    },
+                                    fontSize = 12.sp,
+                                    color = Slate400,
+                                    modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
+                                )
+                            }
+
+                            item {
+                                AccountProfileCard(
+                                    source = activeSource,
+                                    isAr = isAr
+                                )
+                            }
+
+                            if (activeSource?.maxConnections == 1) {
+                                item {
+                                    Card(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(1.dp, Color(0x66F59E0B), RoundedCornerShape(14.dp)),
+                                        colors = CardDefaults.cardColors(containerColor = Color(0x1AF59E0B)),
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalAlignment = Alignment.Top
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.WarningAmber,
+                                                contentDescription = null,
+                                                tint = Color(0xFFFBBF24),
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column {
+                                                Text(
+                                                    text = if (isAr) "ملاحظة حول تعدد الشاشات (Multi-View)" else "Multi-View Connection Notice",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.sp,
+                                                    color = Color(0xFFFBBF24)
+                                                )
+                                                Text(
+                                                    text = if (isAr) {
+                                                        "اشتراكك الحالي يدعم اتصالاً واحداً فقط (1 Connection). تشغيل قناتين في نفس الوقت من نفس المصدر قد يؤدي لإيقاف أحد البثين من السيرفر؛ يمكنك دمج قناة من هذا الاشتراك مع قائمة M3U أخرى لتشغيل تعدد الشاشات بسلاسة."
+                                                    } else {
+                                                        "Your current plan allows 1 concurrent connection. Opening multiple streams simultaneously from this provider may cause the server to pause one stream. You can mix a stream from this account with another M3U source for smooth Multi-View."
+                                                    },
+                                                    fontSize = 11.5.sp,
+                                                    color = Slate300,
+                                                    modifier = Modifier.padding(top = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                SupportDeveloperButton(
+                                    isAr = isAr,
+                                    onClick = { showDonationDialog = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
+                            item {
+                                Spacer(modifier = Modifier.height(70.dp))
+                            }
+                        }
                     }
                 }
             }
@@ -855,6 +969,303 @@ fun SourcesScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun AccountProfileCard(
+    source: IptvSource?,
+    isAr: Boolean
+) {
+    val strings = LocalAppStrings.current
+
+    if (source == null) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = Slate900),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, Slate800)
+        ) {
+            Text(
+                text = if (isAr) "لا يوجد مصدر نشط حالياً." else "No active source selected.",
+                color = Slate400,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(20.dp)
+            )
+        }
+        return
+    }
+
+    val statusLabel = source.accountStatus ?: if (isAr) "نشط" else "Active"
+    val isStatusActive = statusLabel.equals("Active", ignoreCase = true) || statusLabel == "نشط"
+
+    val connectionsText = when {
+        source.maxConnections != null && source.activeConnections != null -> {
+            if (isAr) {
+                "${source.activeConnections} نشط من أصل ${source.maxConnections} مسموح"
+            } else {
+                "${source.activeConnections} active / ${source.maxConnections} max"
+            }
+        }
+        source.maxConnections != null -> {
+            if (isAr) {
+                "${source.maxConnections} اتصال مسموح"
+            } else {
+                "${source.maxConnections} max allowed"
+            }
+        }
+        source.type == SourceType.DEMO -> if (isAr) "غير محدود (تجريبي)" else "Unlimited (Demo)"
+        else -> if (isAr) "غير متوفر من رابط M3U" else "Not provided by M3U"
+    }
+
+    val expiryText = when {
+        !source.expirationDate.isNullOrBlank() -> {
+            if (source.expirationDate.equals("Unlimited", ignoreCase = true)) {
+                if (isAr) "غير محدود" else "Unlimited"
+            } else {
+                source.expirationDate
+            }
+        }
+        source.type == SourceType.DEMO -> if (isAr) "دائم (تجريبي)" else "Permanent (Demo)"
+        else -> if (isAr) "غير متوفر" else "N/A"
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("account_profile_card"),
+        colors = CardDefaults.cardColors(containerColor = Slate900),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.5.dp, Slate800)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Header with Avatar & Provider Name
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x2206B6D4))
+                        .border(1.5.dp, AccentCyan, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AccountCircle,
+                        contentDescription = null,
+                        tint = AccentCyan,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = source.name,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        color = PureWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = when (source.type) {
+                            SourceType.XTREAM_CODES -> "Xtream Codes API"
+                            SourceType.M3U_URL -> "M3U Playlist URL"
+                            SourceType.M3U_TEXT -> "Custom M3U Text"
+                            SourceType.DEMO -> "HypnoStream Demo"
+                        },
+                        fontSize = 11.sp,
+                        color = Slate400
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isStatusActive) Color(0x3310B981) else Color(0x33EF4444))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = statusLabel.uppercase(Locale.US),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        color = if (isStatusActive) AccentEmerald else AccentRed
+                    )
+                }
+            }
+
+            HorizontalDivider(color = Slate800)
+
+            // Username (if Xtream)
+            if (source.username.isNotBlank()) {
+                ProfileInfoRow(
+                    icon = Icons.Default.Person,
+                    label = if (isAr) "اسم المستخدم" else "Username",
+                    value = source.username,
+                    valueColor = PureWhite
+                )
+            }
+
+            // Server / Source URL
+            val hostDisplay = when (source.type) {
+                SourceType.XTREAM_CODES -> source.serverUrl
+                SourceType.M3U_URL -> source.m3uUrl
+                SourceType.M3U_TEXT -> if (isAr) "ملف محلي" else "Local Text"
+                SourceType.DEMO -> "HypnoStream Cloud"
+            }
+            if (hostDisplay.isNotBlank()) {
+                ProfileInfoRow(
+                    icon = Icons.Default.Link,
+                    label = if (isAr) "السيرفر / المصدر" else "Server / Source",
+                    value = hostDisplay,
+                    valueColor = Slate300
+                )
+            }
+
+            // Account Status
+            ProfileInfoRow(
+                icon = Icons.Default.VerifiedUser,
+                label = if (isAr) "حالة الاشتراك" else "Subscription Status",
+                value = statusLabel,
+                valueColor = if (isStatusActive) AccentEmerald else AccentRed
+            )
+
+            // Expiration Date
+            ProfileInfoRow(
+                icon = Icons.Default.EventAvailable,
+                label = if (isAr) "تاريخ الانتهاء" else "Expiration Date",
+                value = expiryText,
+                valueColor = PureWhite
+            )
+
+            // Max & Active Connections
+            ProfileInfoRow(
+                icon = Icons.Default.Devices,
+                label = if (isAr) "عدد الاتصالات (الأجهزة)" else "Connections Limit",
+                value = connectionsText,
+                valueColor = if (source.maxConnections == 1) Color(0xFFFBBF24) else AccentCyan
+            )
+
+            HorizontalDivider(color = Slate800)
+
+            // Content Summary Counters
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Slate850)
+                    .padding(vertical = 12.dp, horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                ProfileStatBox(
+                    count = source.channelCount,
+                    label = strings.liveTv
+                )
+                ProfileStatBox(
+                    count = source.movieCount,
+                    label = strings.movies
+                )
+                ProfileStatBox(
+                    count = source.seriesCount,
+                    label = strings.series
+                )
+            }
+
+            if (source.type == SourceType.M3U_URL || source.type == SourceType.M3U_TEXT) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = Slate400,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isAr) {
+                            "قوائم M3U القياسية لا ترسل بيانات انتهاء الاشتراك أو عدد الأجهزة؛ تتوفر هذه المعلومات تلقائياً لاشتراكات Xtream."
+                        } else {
+                            "Standard M3U playlists do not include expiry or connection metadata; these fields populate automatically for Xtream accounts."
+                        },
+                        fontSize = 11.sp,
+                        color = Slate400
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileInfoRow(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    valueColor: Color
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(0.46f)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = AccentCyan,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                color = Slate400,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = value,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(0.54f)
+        )
+    }
+}
+
+@Composable
+private fun ProfileStatBox(
+    count: Int,
+    label: String
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = String.format(Locale.US, "%,d", count),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = AccentCyan
+        )
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            color = Slate400
+        )
     }
 }
 
