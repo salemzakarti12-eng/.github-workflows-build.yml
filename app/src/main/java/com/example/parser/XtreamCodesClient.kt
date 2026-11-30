@@ -25,6 +25,8 @@ data class XtreamAuthResult(
     val username: String = "",
     val status: String = "",
     val expirationDate: String? = null,
+    val maxConnections: Int? = null,
+    val activeConnections: Int? = null,
     val serverMessage: String? = null,
     val items: List<IptvItem> = emptyList()
 )
@@ -65,7 +67,6 @@ class XtreamCodesClient(
         val cleanUser = username.trim()
         val cleanPass = password.trim()
 
-        // If user accidentally pasted a full get.php or player_api.php link into Server URL box, extract base URL
         var rawBase = serverUrl.trim()
             .substringBefore("/player_api.php")
             .substringBefore("/get.php")
@@ -75,7 +76,6 @@ class XtreamCodesClient(
             rawBase = "http://$rawBase"
         }
 
-        // Test exact URL first, then without :80, then with :8080
         val candidates = buildList {
             add(rawBase)
             if (rawBase.endsWith(":80")) {
@@ -137,6 +137,11 @@ class XtreamCodesClient(
             val authBool = userInfo.optBoolean("auth", false)
             val status = userInfo.optString("status", "").ifBlank { json.optString("status", "Active") }
 
+            val maxCons = userInfo.optString("max_connections", "").trim().toIntOrNull()
+                ?: if (userInfo.has("max_connections")) userInfo.optInt("max_connections", -1).takeIf { it >= 0 } else null
+            val activeCons = userInfo.optString("active_cons", "").trim().toIntOrNull()
+                ?: if (userInfo.has("active_cons")) userInfo.optInt("active_cons", -1).takeIf { it >= 0 } else null
+
             val isAuthValid = (authInt == 1) ||
                     (authStr == "1") ||
                     authBool ||
@@ -156,10 +161,9 @@ class XtreamCodesClient(
             val expTimestamp = userInfo.optLong("exp_date", 0L)
             val expDate = if (expTimestamp > 0) {
                 val date = Date(expTimestamp * 1000)
-                SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(date)
+                SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date)
             } else "Unlimited"
 
-            // Fetch Categories & Streams in Parallel so 60,000+ item playlists load 3x faster without timing out
             val liveDeferred = async(Dispatchers.IO) {
                 val cats = loadCategories(base, uEnc, pEnc, "get_live_categories")
                 loadLiveStreams(base, cleanUser, cleanPass, uEnc, pEnc, cats)
@@ -184,7 +188,9 @@ class XtreamCodesClient(
                     return@coroutineScope fallback.copy(
                         username = cleanUser,
                         status = status,
-                        expirationDate = expDate
+                        expirationDate = expDate,
+                        maxConnections = maxCons,
+                        activeConnections = activeCons
                     )
                 }
             }
@@ -194,6 +200,8 @@ class XtreamCodesClient(
                 username = cleanUser,
                 status = status,
                 expirationDate = expDate,
+                maxConnections = maxCons,
+                activeConnections = activeCons,
                 serverMessage = "Connected successfully. Loaded ${allItems.size} items.",
                 items = allItems
             )
