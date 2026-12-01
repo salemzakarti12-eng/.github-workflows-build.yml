@@ -23,6 +23,7 @@ import com.example.model.AspectRatioMode
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
 
 enum class PlayerEngine(val title: String, val description: String) {
@@ -97,12 +98,11 @@ class VlcPlayerController {
     }
 
     fun setSubtitleDelayMs(offsetMs: Long) {
-        // VLC يستخدم الميكروثانية (1ms = 1000us)
         mediaPlayer?.spuDelay = offsetMs * 1000L
     }
 
     fun addExternalSubtitle(uri: Uri) {
-        mediaPlayer?.addSlave(Media.Slave.Type.Subtitle, uri, true)
+        mediaPlayer?.addSlave(IMedia.Slave.Type.Subtitle, uri, true)
     }
 }
 
