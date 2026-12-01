@@ -19,19 +19,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.model.AspectRatioMode
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
 
-// 1. خيارات محرك التشغيل
 enum class PlayerEngine(val title: String, val description: String) {
     AUTO("Auto (Smart Fallback)", "Starts with ExoPlayer, switches to VLC automatically on error"),
     EXO("ExoPlayer (Default)", "Fastest channel zapping, best for Multi-View & PiP"),
     VLC("LibVLC Engine", "Maximum codec support (AC3, DTS, MKV, older streams)")
 }
 
-// 2. دوال حفظ وقراءة المشغّل الافتراضي
 object PlayerEnginePrefs {
     private const val PREFS_NAME = "hypnostream_engine_prefs"
     private const val KEY_DEFAULT_ENGINE = "default_player_engine"
@@ -52,7 +51,61 @@ object PlayerEnginePrefs {
     }
 }
 
-// 3. بطاقة الإعدادات الجاهزة للإضافة في SettingsScreen
+data class VlcTrackInfo(
+    val id: Int,
+    val name: String
+)
+
+class VlcPlayerController {
+    var mediaPlayer: MediaPlayer? = null
+
+    fun seekTo(positionMs: Long) {
+        mediaPlayer?.let { mp ->
+            if (mp.isSeekable && positionMs >= 0L) {
+                mp.time = positionMs
+            }
+        }
+    }
+
+    fun seekRelative(deltaMs: Long) {
+        mediaPlayer?.let { mp ->
+            if (mp.isSeekable) {
+                val target = (mp.time + deltaMs).coerceAtLeast(0L)
+                mp.time = target
+            }
+        }
+    }
+
+    fun getAudioTracks(): List<VlcTrackInfo> {
+        return mediaPlayer?.audioTracks?.map { VlcTrackInfo(it.id, it.name) } ?: emptyList()
+    }
+
+    fun getSelectedAudioTrackId(): Int = mediaPlayer?.audioTrack ?: -1
+
+    fun setAudioTrack(id: Int) {
+        mediaPlayer?.audioTrack = id
+    }
+
+    fun getSubtitleTracks(): List<VlcTrackInfo> {
+        return mediaPlayer?.spuTracks?.map { VlcTrackInfo(it.id, it.name) } ?: emptyList()
+    }
+
+    fun getSelectedSubtitleTrackId(): Int = mediaPlayer?.spuTrack ?: -1
+
+    fun setSubtitleTrack(id: Int) {
+        mediaPlayer?.spuTrack = id
+    }
+
+    fun setSubtitleDelayMs(offsetMs: Long) {
+        // VLC يستخدم الميكروثانية (1ms = 1000us)
+        mediaPlayer?.spuDelay = offsetMs * 1000L
+    }
+
+    fun addExternalSubtitle(uri: Uri) {
+        mediaPlayer?.addSlave(Media.Slave.Type.Subtitle, uri, true)
+    }
+}
+
 @Composable
 fun DefaultPlayerSettingCard() {
     val context = LocalContext.current
@@ -97,7 +150,7 @@ fun DefaultPlayerSettingCard() {
             ) {
                 RadioButton(
                     selected = isSelected,
-                    onClick = null, // النقر على الصف بالكامل لدعم الريموت واللمس
+                    onClick = null,
                     colors = RadioButtonDefaults.colors(
                         selectedColor = Color(0xFF3B82F6),
                         unselectedColor = Color.Gray
@@ -122,12 +175,15 @@ fun DefaultPlayerSettingCard() {
     }
 }
 
-// 4. مشغّل LibVLC الجاهز
 @Composable
 fun VlcVideoPlayer(
     streamUrl: String,
     isPlaying: Boolean = true,
+    aspectRatioMode: AspectRatioMode = AspectRatioMode.FIT,
+    controller: VlcPlayerController = remember { VlcPlayerController() },
     modifier: Modifier = Modifier,
+    onBufferingChanged: (Boolean) -> Unit = {},
+    onProgressChanged: (currentMs: Long, durationMs: Long) -> Unit = { _, _ -> },
     onError: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -138,11 +194,15 @@ fun VlcVideoPlayer(
                 "--no-drop-late-frames",
                 "--no-skip-frames",
                 "--rtsp-tcp",
-                "--network-caching=1500"
+                "--network-caching=1500",
+                "--http-reconnect",
+                "--http-user-agent=ExoPlayerLib/2.19.1 (Linux; Android 14) HypnoStream"
             )
         )
     }
-    val mediaPlayer = remember { MediaPlayer(libVlc) }
+    val mediaPlayer = remember {
+        MediaPlayer(libVlc).also { controller.mediaPlayer = it }
+    }
 
     LaunchedEffect(isPlaying) {
         if (isPlaying) {
@@ -152,10 +212,23 @@ fun VlcVideoPlayer(
         }
     }
 
+    LaunchedEffect(aspectRatioMode) {
+        mediaPlayer.videoScale = when (aspectRatioMode) {
+            AspectRatioMode.FIT -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
+            AspectRatioMode.FILL -> MediaPlayer.ScaleType.SURFACE_FILL
+            AspectRatioMode.ZOOM -> MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
+            AspectRatioMode.SIXTEEN_BY_NINE -> MediaPlayer.ScaleType.SURFACE_16_9
+            AspectRatioMode.FOUR_BY_THREE -> MediaPlayer.ScaleType.SURFACE_4_3
+        }
+    }
+
     DisposableEffect(streamUrl) {
+        onBufferingChanged(true)
         val media = Media(libVlc, Uri.parse(streamUrl)).apply {
             setHWDecoderEnabled(true, false)
             addOption(":network-caching=1500")
+            addOption(":http-reconnect")
+            addOption(":http-user-agent=ExoPlayerLib/2.19.1 (Linux; Android 14) HypnoStream")
         }
         mediaPlayer.media = media
         media.release()
@@ -164,12 +237,26 @@ fun VlcVideoPlayer(
         }
 
         mediaPlayer.setEventListener { event ->
-            if (event.type == MediaPlayer.Event.EncounteredError) {
-                onError()
+            when (event.type) {
+                MediaPlayer.Event.Buffering -> {
+                    onBufferingChanged(event.buffering < 100f)
+                }
+                MediaPlayer.Event.Playing -> {
+                    onBufferingChanged(false)
+                }
+                MediaPlayer.Event.TimeChanged -> {
+                    onBufferingChanged(false)
+                    onProgressChanged(mediaPlayer.time.coerceAtLeast(0L), mediaPlayer.length.coerceAtLeast(0L))
+                }
+                MediaPlayer.Event.EncounteredError -> {
+                    onBufferingChanged(false)
+                    onError()
+                }
             }
         }
 
         onDispose {
+            controller.mediaPlayer = null
             mediaPlayer.stop()
             mediaPlayer.detachViews()
             mediaPlayer.release()
