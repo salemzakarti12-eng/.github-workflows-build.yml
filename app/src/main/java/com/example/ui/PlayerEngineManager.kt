@@ -57,6 +57,14 @@ data class VlcTrackInfo(
     val name: String
 )
 
+data class VlcSubtitleStyle(
+    val textColorRgb: Int = 0xFFFFFF,
+    val bgColorRgb: Int = 0x000000,
+    val bgAlpha: Float = 0.0f,
+    val textSizeScale: Float = 1.05f,
+    val bottomPaddingFraction: Float = 0.08f
+)
+
 class VlcPlayerController {
     var mediaPlayer: MediaPlayer? = null
 
@@ -179,6 +187,8 @@ fun DefaultPlayerSettingCard() {
 fun VlcVideoPlayer(
     streamUrl: String,
     isPlaying: Boolean = true,
+    initialPositionMs: Long = 0L,
+    subtitleStyle: VlcSubtitleStyle = VlcSubtitleStyle(),
     aspectRatioMode: AspectRatioMode = AspectRatioMode.FIT,
     controller: VlcPlayerController = remember { VlcPlayerController() },
     modifier: Modifier = Modifier,
@@ -187,7 +197,13 @@ fun VlcVideoPlayer(
     onError: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val libVlc = remember {
+    val textColorDec = subtitleStyle.textColorRgb and 0x00FFFFFF
+    val bgColorDec = subtitleStyle.bgColorRgb and 0x00FFFFFF
+    val bgOpacity = (subtitleStyle.bgAlpha.coerceIn(0f, 1f) * 255).toInt()
+    val subScalePercent = (subtitleStyle.textSizeScale * 100).toInt().coerceIn(50, 250)
+    val subMarginPx = (subtitleStyle.bottomPaddingFraction * 550f).toInt().coerceIn(10, 480)
+
+    val libVlc = remember(textColorDec, bgColorDec, bgOpacity, subScalePercent, subMarginPx) {
         LibVLC(
             context,
             arrayListOf(
@@ -196,15 +212,20 @@ fun VlcVideoPlayer(
                 "--rtsp-tcp",
                 "--network-caching=1500",
                 "--http-reconnect",
-                "--http-user-agent=ExoPlayerLib/2.19.1 (Linux; Android 14) HypnoStream"
+                "--http-user-agent=ExoPlayerLib/2.19.1 (Linux; Android 14) HypnoStream",
+                "--freetype-color=$textColorDec",
+                "--freetype-background-color=$bgColorDec",
+                "--freetype-background-opacity=$bgOpacity",
+                "--sub-text-scale=$subScalePercent",
+                "--sub-margin=$subMarginPx"
             )
         )
     }
-    val mediaPlayer = remember {
+    val mediaPlayer = remember(libVlc) {
         MediaPlayer(libVlc).also { controller.mediaPlayer = it }
     }
 
-    LaunchedEffect(isPlaying) {
+    LaunchedEffect(isPlaying, mediaPlayer) {
         if (isPlaying) {
             if (!mediaPlayer.isPlaying) mediaPlayer.play()
         } else {
@@ -212,7 +233,7 @@ fun VlcVideoPlayer(
         }
     }
 
-    LaunchedEffect(aspectRatioMode) {
+    LaunchedEffect(aspectRatioMode, mediaPlayer) {
         mediaPlayer.videoScale = when (aspectRatioMode) {
             AspectRatioMode.FIT -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
             AspectRatioMode.FILL -> MediaPlayer.ScaleType.SURFACE_FILL
@@ -222,7 +243,8 @@ fun VlcVideoPlayer(
         }
     }
 
-    DisposableEffect(streamUrl) {
+    DisposableEffect(streamUrl, mediaPlayer) {
+        var didRestoreInitialSeek = false
         onBufferingChanged(true)
         val media = Media(libVlc, Uri.parse(streamUrl)).apply {
             setHWDecoderEnabled(true, false)
@@ -243,9 +265,17 @@ fun VlcVideoPlayer(
                 }
                 MediaPlayer.Event.Playing -> {
                     onBufferingChanged(false)
+                    if (!didRestoreInitialSeek && initialPositionMs > 2000L && mediaPlayer.isSeekable) {
+                        didRestoreInitialSeek = true
+                        mediaPlayer.time = initialPositionMs
+                    }
                 }
                 MediaPlayer.Event.TimeChanged -> {
                     onBufferingChanged(false)
+                    if (!didRestoreInitialSeek && initialPositionMs > 2000L && mediaPlayer.isSeekable) {
+                        didRestoreInitialSeek = true
+                        mediaPlayer.time = initialPositionMs
+                    }
                     onProgressChanged(mediaPlayer.time.coerceAtLeast(0L), mediaPlayer.length.coerceAtLeast(0L))
                 }
                 MediaPlayer.Event.EncounteredError -> {
@@ -269,6 +299,9 @@ fun VlcVideoPlayer(
             VLCVideoLayout(ctx).apply {
                 mediaPlayer.attachViews(this, null, false, false)
             }
+        },
+        update = { layout ->
+            mediaPlayer.attachViews(layout, null, false, false)
         },
         modifier = modifier.fillMaxSize()
     )
