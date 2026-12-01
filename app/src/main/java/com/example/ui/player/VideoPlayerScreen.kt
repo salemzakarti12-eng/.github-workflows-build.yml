@@ -148,6 +148,9 @@ import com.example.model.IptvItem
 import com.example.model.IptvType
 import com.example.model.PlayerUiState
 import com.example.player.ExoPlayerManager
+import com.example.ui.PlayerEngine
+import com.example.ui.PlayerEnginePrefs
+import com.example.ui.VlcVideoPlayer
 import com.example.ui.locale.LocalAppLanguage
 import com.example.ui.locale.LocalAppStrings
 import com.example.ui.theme.AccentRed
@@ -391,6 +394,37 @@ fun VideoPlayerScreen(
     val hasDrawerItems = allChannels.isNotEmpty() && currentItem?.type != IptvType.MOVIE
     val playerColors = remember(currentItem?.type) { getPlayerThemeColors(currentItem?.type) }
 
+    // --- Dual Player Engine (ExoPlayer + LibVLC) ---
+    val preferredEngine = remember { PlayerEnginePrefs.getDefaultEngine(context) }
+    var useVlcEngine by remember(currentItem?.id) {
+        mutableStateOf(preferredEngine == PlayerEngine.VLC)
+    }
+    var vlcIsPlaying by remember(currentItem?.id) { mutableStateOf(true) }
+    var vlcErrorMessage by remember(currentItem?.id) { mutableStateOf<String?>(null) }
+
+    // التبديل التلقائي إلى VLC في حال فشل ExoPlayer وكان الوضع Auto
+    LaunchedEffect(uiState.errorMessage, preferredEngine) {
+        if (uiState.errorMessage != null && preferredEngine == PlayerEngine.AUTO && !useVlcEngine) {
+            useVlcEngine = true
+            vlcIsPlaying = true
+        }
+    }
+
+    // إيقاف صوت ExoPlayer في الخلفية عند تفعيل محرك LibVLC
+    LaunchedEffect(useVlcEngine) {
+        if (useVlcEngine) {
+            try {
+                playerManager.player.pause()
+            } catch (_: Exception) {}
+        } else {
+            vlcErrorMessage = null
+            try {
+                playerManager.retryPlayback()
+            } catch (_: Exception) {}
+        }
+    }
+    // -----------------------------------------------
+
     DisposableEffect(localView) {
         val prevKeepScreenOn = localView.keepScreenOn
         localView.keepScreenOn = true
@@ -531,6 +565,9 @@ fun VideoPlayerScreen(
         }
     }
 
+    val effectiveIsPlaying = if (useVlcEngine) vlcIsPlaying else uiState.isPlaying
+    val effectiveErrorMessage = if (useVlcEngine) vlcErrorMessage else uiState.errorMessage
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -567,7 +604,11 @@ fun VideoPlayerScreen(
                 if (event.type == KeyEventType.KeyDown) {
                     when (event.key) {
                         Key.MediaPlayPause -> {
-                            playerManager.togglePlayPause()
+                            if (useVlcEngine) {
+                                vlcIsPlaying = !vlcIsPlaying
+                            } else {
+                                playerManager.togglePlayPause()
+                            }
                             playerManager.showControlsTemporarily()
                             true
                         }
@@ -605,7 +646,7 @@ fun VideoPlayerScreen(
                             if (!uiState.isControlsVisible && !uiState.isQuickChannelListOpen) {
                                 if (isLive && hasDrawerItems) {
                                     playerManager.toggleQuickChannelList()
-                                } else if (!isLive) {
+                                } else if (!isLive && !useVlcEngine) {
                                     accumulatedSkipSeconds = if (gestureFeedback == PlayerGestureFeedback.REWIND_VOD) accumulatedSkipSeconds + 10 else 10
                                     gestureFeedback = PlayerGestureFeedback.REWIND_VOD
                                     feedbackTriggerKey++
@@ -616,7 +657,7 @@ fun VideoPlayerScreen(
                             } else false
                         }
                         Key.DirectionRight -> {
-                            if (!uiState.isControlsVisible && !uiState.isQuickChannelListOpen && !isLive) {
+                            if (!uiState.isControlsVisible && !uiState.isQuickChannelListOpen && !isLive && !useVlcEngine) {
                                 accumulatedSkipSeconds = if (gestureFeedback == PlayerGestureFeedback.FORWARD_VOD) accumulatedSkipSeconds + 10 else 10
                                 gestureFeedback = PlayerGestureFeedback.FORWARD_VOD
                                 feedbackTriggerKey++
@@ -644,7 +685,7 @@ fun VideoPlayerScreen(
                     }
                 } else false
             }
-            .pointerInput(isLive, uiState.currentItem?.id, isAdjustingSubtitlePosition) {
+            .pointerInput(isLive, uiState.currentItem?.id, isAdjustingSubtitlePosition, useVlcEngine) {
                 if (!isAdjustingSubtitlePosition) {
                     detectTapGestures(
                         onTap = {
@@ -666,7 +707,7 @@ fun VideoPlayerScreen(
                                     feedbackTriggerKey++
                                     onPlayPrevious()
                                 }
-                            } else {
+                            } else if (!useVlcEngine) {
                                 if (isRightSide) {
                                     accumulatedSkipSeconds = if (gestureFeedback == PlayerGestureFeedback.FORWARD_VOD) accumulatedSkipSeconds + 10 else 10
                                     gestureFeedback = PlayerGestureFeedback.FORWARD_VOD
@@ -730,39 +771,54 @@ fun VideoPlayerScreen(
             }
             .testTag("video_player_screen")
     ) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = playerManager.player
-                    useController = false
-                    isFocusable = false
-                    isFocusableInTouchMode = false
-                    keepScreenOn = true
-                    setKeepContentOnPlayerReset(true)
-                    applySubtitleAppearance(subtitleStyleConfig)
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
+        if (useVlcEngine && !currentItem?.streamUrl.isNullOrBlank()) {
+            VlcVideoPlayer(
+                streamUrl = currentItem!!.streamUrl,
+                isPlaying = vlcIsPlaying,
+                modifier = Modifier.fillMaxSize(),
+                onError = {
+                    vlcErrorMessage = if (isAr) {
+                        "تعذّر تشغيل البث عبر محرك LibVLC"
+                    } else {
+                        "LibVLC playback failed for this stream"
+                    }
                 }
-            },
-            update = { playerView ->
-                playerView.keepScreenOn = true
-                playerView.setKeepContentOnPlayerReset(true)
-                if (playerView.player !== playerManager.player) {
-                    playerView.player = playerManager.player
+            )
+        } else {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        player = playerManager.player
+                        useController = false
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        keepScreenOn = true
+                        setKeepContentOnPlayerReset(true)
+                        applySubtitleAppearance(subtitleStyleConfig)
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
+                },
+                update = { playerView ->
+                    playerView.keepScreenOn = true
+                    playerView.setKeepContentOnPlayerReset(true)
+                    if (playerView.player !== playerManager.player) {
+                        playerView.player = playerManager.player
+                    }
+                    playerView.applySubtitleAppearance(subtitleStyleConfig)
+                    playerView.resizeMode = when (uiState.aspectRatioMode) {
+                        AspectRatioMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        AspectRatioMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                        AspectRatioMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        AspectRatioMode.SIXTEEN_BY_NINE -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        AspectRatioMode.FOUR_BY_THREE -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
                 }
-                playerView.applySubtitleAppearance(subtitleStyleConfig)
-                playerView.resizeMode = when (uiState.aspectRatioMode) {
-                    AspectRatioMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    AspectRatioMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                    AspectRatioMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    AspectRatioMode.SIXTEEN_BY_NINE -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    AspectRatioMode.FOUR_BY_THREE -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                }
-            }
-        )
+            )
+        }
 
         if (isAdjustingSubtitlePosition) {
             Box(
@@ -976,7 +1032,7 @@ fun VideoPlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = isNearEpisodeEnd && nextEpisodeItem != null && !isAdjustingSubtitlePosition,
+            visible = isNearEpisodeEnd && nextEpisodeItem != null && !isAdjustingSubtitlePosition && !useVlcEngine,
             enter = fadeIn(tween(220)) + slideInHorizontally(initialOffsetX = { it }),
             exit = fadeOut(tween(180)) + slideOutHorizontally(targetOffsetX = { it }),
             modifier = Modifier
@@ -1071,7 +1127,7 @@ fun VideoPlayerScreen(
             }
         }
 
-        if (uiState.isBuffering) {
+        if (uiState.isBuffering && !useVlcEngine) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
@@ -1102,7 +1158,7 @@ fun VideoPlayerScreen(
             }
         }
 
-        if (uiState.errorMessage != null) {
+        if (effectiveErrorMessage != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1126,7 +1182,7 @@ fun VideoPlayerScreen(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = uiState.errorMessage,
+                        text = effectiveErrorMessage,
                         color = PureWhite,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold
@@ -1134,12 +1190,26 @@ fun VideoPlayerScreen(
                     Spacer(modifier = Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
-                            onClick = { playerManager.retryPlayback() },
+                            onClick = {
+                                if (useVlcEngine) {
+                                    vlcErrorMessage = null
+                                    useVlcEngine = false
+                                } else {
+                                    useVlcEngine = true
+                                }
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = playerColors.accent, contentColor = Slate950)
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (isAr) "إعادة المحاولة" else "Retry", fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (useVlcEngine) {
+                                    if (isAr) "التبديل إلى ExoPlayer" else "Switch to ExoPlayer"
+                                } else {
+                                    if (isAr) "التبديل إلى VLC" else "Switch to VLC"
+                                },
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                         OutlinedButton(
                             onClick = onBack,
@@ -1235,30 +1305,45 @@ fun VideoPlayerScreen(
                                 )
                             }
 
-                            PlayerCircleButton(
-                                icon = Icons.Default.Audiotrack,
-                                contentDescription = strings.audio,
+                            // زر التبديل السريع بين محرك ExoPlayer و LibVLC
+                            PlayerEngineSwitchChip(
+                                isVlc = useVlcEngine,
                                 playerColors = playerColors,
-                                onClick = { showAudioDialog = true }
+                                onClick = {
+                                    useVlcEngine = !useVlcEngine
+                                    vlcIsPlaying = true
+                                    playerManager.showControlsTemporarily()
+                                }
                             )
 
                             Spacer(modifier = Modifier.width(8.dp))
 
-                            PlayerCircleButton(
-                                icon = Icons.Default.Subtitles,
-                                contentDescription = strings.subtitles,
-                                playerColors = playerColors,
-                                onClick = { showSubtitleDialog = true }
-                            )
+                            if (!useVlcEngine) {
+                                PlayerCircleButton(
+                                    icon = Icons.Default.Audiotrack,
+                                    contentDescription = strings.audio,
+                                    playerColors = playerColors,
+                                    onClick = { showAudioDialog = true }
+                                )
 
-                            Spacer(modifier = Modifier.width(8.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
 
-                            PlayerCircleButton(
-                                icon = Icons.Default.AspectRatio,
-                                contentDescription = strings.fitScreen,
-                                playerColors = playerColors,
-                                onClick = { playerManager.cycleAspectRatio() }
-                            )
+                                PlayerCircleButton(
+                                    icon = Icons.Default.Subtitles,
+                                    contentDescription = strings.subtitles,
+                                    playerColors = playerColors,
+                                    onClick = { showSubtitleDialog = true }
+                                )
+
+                                Spacer(modifier = Modifier.width(8.dp))
+
+                                PlayerCircleButton(
+                                    icon = Icons.Default.AspectRatio,
+                                    contentDescription = strings.fitScreen,
+                                    playerColors = playerColors,
+                                    onClick = { playerManager.cycleAspectRatio() }
+                                )
+                            }
 
                             if (isLive) {
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -1310,7 +1395,7 @@ fun VideoPlayerScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
-                            if (!isLive && uiState.durationMs > 0L) {
+                            if (!isLive && !useVlcEngine && uiState.durationMs > 0L) {
                                 val sliderInteraction = remember { MutableInteractionSource() }
                                 val isSliderFocused by sliderInteraction.collectIsFocusedAsState()
 
@@ -1383,7 +1468,7 @@ fun VideoPlayerScreen(
                                             gestureFeedback = PlayerGestureFeedback.PREV_CHANNEL
                                             feedbackTriggerKey++
                                             onPlayPrevious()
-                                        } else {
+                                        } else if (!useVlcEngine) {
                                             accumulatedSkipSeconds = if (gestureFeedback == PlayerGestureFeedback.REWIND_VOD) accumulatedSkipSeconds + 10 else 10
                                             gestureFeedback = PlayerGestureFeedback.REWIND_VOD
                                             feedbackTriggerKey++
@@ -1395,12 +1480,18 @@ fun VideoPlayerScreen(
                                 Spacer(modifier = Modifier.width(22.dp))
 
                                 PlayerCircleButton(
-                                    icon = if (uiState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    icon = if (effectiveIsPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                     contentDescription = strings.play,
                                     isPrimary = true,
                                     playerColors = playerColors,
                                     focusRequester = playPauseFocus,
-                                    onClick = { playerManager.togglePlayPause() }
+                                    onClick = {
+                                        if (useVlcEngine) {
+                                            vlcIsPlaying = !vlcIsPlaying
+                                        } else {
+                                            playerManager.togglePlayPause()
+                                        }
+                                    }
                                 )
 
                                 Spacer(modifier = Modifier.width(22.dp))
@@ -1414,7 +1505,7 @@ fun VideoPlayerScreen(
                                             gestureFeedback = PlayerGestureFeedback.NEXT_CHANNEL
                                             feedbackTriggerKey++
                                             onPlayNext()
-                                        } else {
+                                        } else if (!useVlcEngine) {
                                             accumulatedSkipSeconds = if (gestureFeedback == PlayerGestureFeedback.FORWARD_VOD) accumulatedSkipSeconds + 10 else 10
                                             gestureFeedback = PlayerGestureFeedback.FORWARD_VOD
                                             feedbackTriggerKey++
@@ -2052,6 +2143,54 @@ fun VideoPlayerScreen(
                         Text(strings.close, color = playerColors.accent)
                     }
                 }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerEngineSwitchChip(
+    isVlc: Boolean,
+    playerColors: PlayerThemeColors,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Surface(
+        color = when {
+            isFocused -> PureWhite
+            isVlc -> Color(0xFFFF8C00)
+            else -> Color(0x88111827)
+        },
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(
+            width = if (isFocused) 2.dp else 1.dp,
+            color = if (isFocused) playerColors.accent else playerColors.glowBorder
+        ),
+        modifier = Modifier
+            .height(38.dp)
+            .focusable(interactionSource = interactionSource)
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyUp &&
+                    (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)
+                ) {
+                    onClick()
+                    true
+                } else false
+            }
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 12.dp)
+        ) {
+            Text(
+                text = if (isVlc) "VLC" else "EXO",
+                color = if (isFocused || isVlc) Slate950 else PureWhite,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.5.sp
             )
         }
     }
