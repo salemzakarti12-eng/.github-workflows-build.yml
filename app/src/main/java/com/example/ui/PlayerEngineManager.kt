@@ -233,9 +233,14 @@ fun VlcVideoPlayer(
     val bgColorDec = subtitleStyle.bgColorRgb and 0x00FFFFFF
     val bgOpacity = (subtitleStyle.bgAlpha.coerceIn(0f, 1f) * 255).toInt()
     val subScalePercent = (subtitleStyle.textSizeScale * 100).toInt().coerceIn(50, 250)
-    val subMarginPx = (subtitleStyle.bottomPaddingFraction * 550f).toInt().coerceIn(10, 480)
+    val subMarginPx = (subtitleStyle.bottomPaddingFraction * 650f).toInt().coerceIn(10, 600)
 
-    val libVlc = remember {
+    var lastKnownTimeMs by remember(streamUrl) { mutableLongStateOf(initialPositionMs) }
+    var videoLayoutRef by remember { mutableStateOf<VLCVideoLayout?>(null) }
+
+    val styleSignature = "${textColorDec}_${bgColorDec}_${bgOpacity}_${subScalePercent}_${subMarginPx}"
+
+    val libVlc = remember(styleSignature) {
         LibVLC(
             context,
             arrayListOf(
@@ -248,16 +253,18 @@ fun VlcVideoPlayer(
                 "--freetype-color=$textColorDec",
                 "--freetype-background-color=$bgColorDec",
                 "--freetype-background-opacity=$bgOpacity",
+                "--freetype-outline-thickness=2",
                 "--sub-text-scale=$subScalePercent",
                 "--sub-margin=$subMarginPx"
             )
         )
     }
-    val mediaPlayer = remember {
+
+    val mediaPlayer = remember(libVlc) {
         MediaPlayer(libVlc).also { controller.mediaPlayer = it }
     }
 
-    LaunchedEffect(isPlaying) {
+    LaunchedEffect(isPlaying, mediaPlayer) {
         try {
             if (isPlaying) {
                 if (!mediaPlayer.isPlaying) mediaPlayer.play()
@@ -267,7 +274,7 @@ fun VlcVideoPlayer(
         } catch (_: Exception) {}
     }
 
-    LaunchedEffect(aspectRatioMode) {
+    LaunchedEffect(aspectRatioMode, mediaPlayer) {
         try {
             mediaPlayer.videoScale = when (aspectRatioMode) {
                 AspectRatioMode.FIT -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
@@ -279,15 +286,29 @@ fun VlcVideoPlayer(
         } catch (_: Exception) {}
     }
 
-    DisposableEffect(streamUrl) {
+    DisposableEffect(streamUrl, mediaPlayer, videoLayoutRef) {
+        val layout = videoLayoutRef
+        if (layout != null) {
+            try {
+                mediaPlayer.attachViews(layout, null, false, false)
+            } catch (_: Exception) {}
+        }
+
+        val resumeTargetMs = if (lastKnownTimeMs > 2000L) lastKnownTimeMs else initialPositionMs
         var didRestoreInitialSeek = false
         onBufferingChanged(true)
+
         try {
             val media = Media(libVlc, Uri.parse(streamUrl)).apply {
                 setHWDecoderEnabled(true, false)
                 addOption(":network-caching=1500")
                 addOption(":http-reconnect")
                 addOption(":http-user-agent=ExoPlayerLib/2.19.1 (Linux; Android 14) HypnoStream")
+                addOption(":freetype-color=$textColorDec")
+                addOption(":freetype-background-color=$bgColorDec")
+                addOption(":freetype-background-opacity=$bgOpacity")
+                addOption(":sub-text-scale=$subScalePercent")
+                addOption(":sub-margin=$subMarginPx")
             }
             mediaPlayer.media = media
             media.release()
@@ -307,18 +328,20 @@ fun VlcVideoPlayer(
                     }
                     MediaPlayer.Event.Playing -> {
                         onBufferingChanged(false)
-                        if (!didRestoreInitialSeek && initialPositionMs > 2000L && mediaPlayer.isSeekable) {
+                        if (!didRestoreInitialSeek && resumeTargetMs > 2000L && mediaPlayer.isSeekable) {
                             didRestoreInitialSeek = true
-                            mediaPlayer.time = initialPositionMs
+                            mediaPlayer.time = resumeTargetMs
                         }
                     }
                     MediaPlayer.Event.TimeChanged -> {
                         onBufferingChanged(false)
-                        if (!didRestoreInitialSeek && initialPositionMs > 2000L && mediaPlayer.isSeekable) {
+                        if (!didRestoreInitialSeek && resumeTargetMs > 2000L && mediaPlayer.isSeekable) {
                             didRestoreInitialSeek = true
-                            mediaPlayer.time = initialPositionMs
+                            mediaPlayer.time = resumeTargetMs
                         }
-                        onProgressChanged(mediaPlayer.time.coerceAtLeast(0L), mediaPlayer.length.coerceAtLeast(0L))
+                        val current = mediaPlayer.time.coerceAtLeast(0L)
+                        if (current > 0L) lastKnownTimeMs = current
+                        onProgressChanged(current, mediaPlayer.length.coerceAtLeast(0L))
                     }
                     MediaPlayer.Event.EncounteredError -> {
                         onBufferingChanged(false)
@@ -330,6 +353,8 @@ fun VlcVideoPlayer(
 
         onDispose {
             try {
+                val current = mediaPlayer.time.coerceAtLeast(0L)
+                if (current > 0L) lastKnownTimeMs = current
                 controller.mediaPlayer = null
                 mediaPlayer.setEventListener(null)
                 mediaPlayer.stop()
@@ -342,11 +367,7 @@ fun VlcVideoPlayer(
 
     AndroidView(
         factory = { ctx ->
-            VLCVideoLayout(ctx).apply {
-                try {
-                    mediaPlayer.attachViews(this, null, false, false)
-                } catch (_: Exception) {}
-            }
+            VLCVideoLayout(ctx).also { videoLayoutRef = it }
         },
         modifier = modifier.fillMaxSize()
     )
