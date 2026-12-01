@@ -90,6 +90,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.IptvSource
 import com.example.model.SourceType
 import com.example.parser.XtreamUrlDetector
+import com.example.ui.DefaultPlayerSettingCard
 import com.example.ui.DonationDialog
 import com.example.ui.SupportDeveloperButton
 import com.example.ui.components.LanguageToggleButton
@@ -133,7 +134,7 @@ fun SourcesScreen(
 
     var showDonationDialog by remember { mutableStateOf(false) }
 
-    // Tabs: 0 = M3U URL, 1 = Xtream Codes API, 2 = Saved Providers, 3 = Account Profile
+    // Tabs: 0 = M3U URL, 1 = Xtream Codes API, 2 = Saved Providers, 3 = Account Profile & Settings
     var selectedTab by remember { mutableIntStateOf(0) }
 
     // M3U inputs
@@ -877,24 +878,29 @@ fun SourcesScreen(
                         }
 
                         3 -> {
-                            // TAB 3: ACCOUNT PROFILE & SUBSCRIPTION INFO
+                            // TAB 3: ACCOUNT PROFILE, PLAYER SETTINGS & SUBSCRIPTION INFO
                             item {
                                 Text(
-                                    text = if (isAr) "معلومات الحساب والاشتراك" else "Account & Subscription Profile",
+                                    text = if (isAr) "معلومات الحساب وإعدادات المشغّل" else "Account Profile & Player Settings",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = PureWhite
                                 )
                                 Text(
                                     text = if (isAr) {
-                                        "تفاصيل الاشتراك النشط، تاريخ الانتهاء، وحدود الاتصالات المتزامنة"
+                                        "تفاصيل الاشتراك النشط، تاريخ الانتهاء، واختيار محرك التشغيل الافتراضي"
                                     } else {
-                                        "Active subscription details, expiration date, and concurrent connection limits"
+                                        "Active subscription details, expiration date, and default video player engine"
                                     },
                                     fontSize = 12.sp,
                                     color = Slate400,
                                     modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
                                 )
+                            }
+
+                            // بطاقة اختيار المشغّل الافتراضي (ExoPlayer / LibVLC / Auto)
+                            item {
+                                DefaultPlayerSettingCard()
                             }
 
                             item {
