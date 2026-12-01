@@ -69,48 +69,80 @@ class VlcPlayerController {
     var mediaPlayer: MediaPlayer? = null
 
     fun seekTo(positionMs: Long) {
-        mediaPlayer?.let { mp ->
-            if (mp.isSeekable && positionMs >= 0L) {
-                mp.time = positionMs
+        try {
+            mediaPlayer?.let { mp ->
+                if (mp.isSeekable && positionMs >= 0L) {
+                    mp.time = positionMs
+                }
             }
-        }
+        } catch (_: Exception) {}
     }
 
     fun seekRelative(deltaMs: Long) {
-        mediaPlayer?.let { mp ->
-            if (mp.isSeekable) {
-                val target = (mp.time + deltaMs).coerceAtLeast(0L)
-                mp.time = target
+        try {
+            mediaPlayer?.let { mp ->
+                if (mp.isSeekable) {
+                    val target = (mp.time + deltaMs).coerceAtLeast(0L)
+                    mp.time = target
+                }
             }
-        }
+        } catch (_: Exception) {}
     }
 
     fun getAudioTracks(): List<VlcTrackInfo> {
-        return mediaPlayer?.audioTracks?.map { VlcTrackInfo(it.id, it.name) } ?: emptyList()
+        return try {
+            mediaPlayer?.audioTracks?.map { VlcTrackInfo(it.id, it.name) } ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
-    fun getSelectedAudioTrackId(): Int = mediaPlayer?.audioTrack ?: -1
+    fun getSelectedAudioTrackId(): Int {
+        return try {
+            mediaPlayer?.audioTrack ?: -1
+        } catch (_: Exception) {
+            -1
+        }
+    }
 
     fun setAudioTrack(id: Int) {
-        mediaPlayer?.audioTrack = id
+        try {
+            mediaPlayer?.audioTrack = id
+        } catch (_: Exception) {}
     }
 
     fun getSubtitleTracks(): List<VlcTrackInfo> {
-        return mediaPlayer?.spuTracks?.map { VlcTrackInfo(it.id, it.name) } ?: emptyList()
+        return try {
+            mediaPlayer?.spuTracks?.map { VlcTrackInfo(it.id, it.name) } ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
-    fun getSelectedSubtitleTrackId(): Int = mediaPlayer?.spuTrack ?: -1
+    fun getSelectedSubtitleTrackId(): Int {
+        return try {
+            mediaPlayer?.spuTrack ?: -1
+        } catch (_: Exception) {
+            -1
+        }
+    }
 
     fun setSubtitleTrack(id: Int) {
-        mediaPlayer?.spuTrack = id
+        try {
+            mediaPlayer?.spuTrack = id
+        } catch (_: Exception) {}
     }
 
     fun setSubtitleDelayMs(offsetMs: Long) {
-        mediaPlayer?.spuDelay = offsetMs * 1000L
+        try {
+            mediaPlayer?.spuDelay = offsetMs * 1000L
+        } catch (_: Exception) {}
     }
 
     fun addExternalSubtitle(uri: Uri) {
-        mediaPlayer?.addSlave(IMedia.Slave.Type.Subtitle, uri, true)
+        try {
+            mediaPlayer?.addSlave(IMedia.Slave.Type.Subtitle, uri, true)
+        } catch (_: Exception) {}
     }
 }
 
@@ -203,7 +235,7 @@ fun VlcVideoPlayer(
     val subScalePercent = (subtitleStyle.textSizeScale * 100).toInt().coerceIn(50, 250)
     val subMarginPx = (subtitleStyle.bottomPaddingFraction * 550f).toInt().coerceIn(10, 480)
 
-    val libVlc = remember(textColorDec, bgColorDec, bgOpacity, subScalePercent, subMarginPx) {
+    val libVlc = remember {
         LibVLC(
             context,
             arrayListOf(
@@ -221,87 +253,100 @@ fun VlcVideoPlayer(
             )
         )
     }
-    val mediaPlayer = remember(libVlc) {
+    val mediaPlayer = remember {
         MediaPlayer(libVlc).also { controller.mediaPlayer = it }
     }
 
-    LaunchedEffect(isPlaying, mediaPlayer) {
-        if (isPlaying) {
-            if (!mediaPlayer.isPlaying) mediaPlayer.play()
-        } else {
-            if (mediaPlayer.isPlaying) mediaPlayer.pause()
-        }
+    LaunchedEffect(isPlaying) {
+        try {
+            if (isPlaying) {
+                if (!mediaPlayer.isPlaying) mediaPlayer.play()
+            } else {
+                if (mediaPlayer.isPlaying) mediaPlayer.pause()
+            }
+        } catch (_: Exception) {}
     }
 
-    LaunchedEffect(aspectRatioMode, mediaPlayer) {
-        mediaPlayer.videoScale = when (aspectRatioMode) {
-            AspectRatioMode.FIT -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
-            AspectRatioMode.FILL -> MediaPlayer.ScaleType.SURFACE_FILL
-            AspectRatioMode.ZOOM -> MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
-            AspectRatioMode.SIXTEEN_BY_NINE -> MediaPlayer.ScaleType.SURFACE_16_9
-            AspectRatioMode.FOUR_BY_THREE -> MediaPlayer.ScaleType.SURFACE_4_3
-        }
+    LaunchedEffect(aspectRatioMode) {
+        try {
+            mediaPlayer.videoScale = when (aspectRatioMode) {
+                AspectRatioMode.FIT -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
+                AspectRatioMode.FILL -> MediaPlayer.ScaleType.SURFACE_FILL
+                AspectRatioMode.ZOOM -> MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
+                AspectRatioMode.SIXTEEN_BY_NINE -> MediaPlayer.ScaleType.SURFACE_16_9
+                AspectRatioMode.FOUR_BY_THREE -> MediaPlayer.ScaleType.SURFACE_4_3
+            }
+        } catch (_: Exception) {}
     }
 
-    DisposableEffect(streamUrl, mediaPlayer) {
+    DisposableEffect(streamUrl) {
         var didRestoreInitialSeek = false
         onBufferingChanged(true)
-        val media = Media(libVlc, Uri.parse(streamUrl)).apply {
-            setHWDecoderEnabled(true, false)
-            addOption(":network-caching=1500")
-            addOption(":http-reconnect")
-            addOption(":http-user-agent=ExoPlayerLib/2.19.1 (Linux; Android 14) HypnoStream")
-        }
-        mediaPlayer.media = media
-        media.release()
-        if (isPlaying) {
-            mediaPlayer.play()
+        try {
+            val media = Media(libVlc, Uri.parse(streamUrl)).apply {
+                setHWDecoderEnabled(true, false)
+                addOption(":network-caching=1500")
+                addOption(":http-reconnect")
+                addOption(":http-user-agent=ExoPlayerLib/2.19.1 (Linux; Android 14) HypnoStream")
+            }
+            mediaPlayer.media = media
+            media.release()
+            if (isPlaying) {
+                mediaPlayer.play()
+            }
+        } catch (_: Exception) {
+            onBufferingChanged(false)
+            onError()
         }
 
         mediaPlayer.setEventListener { event ->
-            when (event.type) {
-                MediaPlayer.Event.Buffering -> {
-                    onBufferingChanged(event.buffering < 100f)
-                }
-                MediaPlayer.Event.Playing -> {
-                    onBufferingChanged(false)
-                    if (!didRestoreInitialSeek && initialPositionMs > 2000L && mediaPlayer.isSeekable) {
-                        didRestoreInitialSeek = true
-                        mediaPlayer.time = initialPositionMs
+            try {
+                when (event.type) {
+                    MediaPlayer.Event.Buffering -> {
+                        onBufferingChanged(event.buffering < 100f)
+                    }
+                    MediaPlayer.Event.Playing -> {
+                        onBufferingChanged(false)
+                        if (!didRestoreInitialSeek && initialPositionMs > 2000L && mediaPlayer.isSeekable) {
+                            didRestoreInitialSeek = true
+                            mediaPlayer.time = initialPositionMs
+                        }
+                    }
+                    MediaPlayer.Event.TimeChanged -> {
+                        onBufferingChanged(false)
+                        if (!didRestoreInitialSeek && initialPositionMs > 2000L && mediaPlayer.isSeekable) {
+                            didRestoreInitialSeek = true
+                            mediaPlayer.time = initialPositionMs
+                        }
+                        onProgressChanged(mediaPlayer.time.coerceAtLeast(0L), mediaPlayer.length.coerceAtLeast(0L))
+                    }
+                    MediaPlayer.Event.EncounteredError -> {
+                        onBufferingChanged(false)
+                        onError()
                     }
                 }
-                MediaPlayer.Event.TimeChanged -> {
-                    onBufferingChanged(false)
-                    if (!didRestoreInitialSeek && initialPositionMs > 2000L && mediaPlayer.isSeekable) {
-                        didRestoreInitialSeek = true
-                        mediaPlayer.time = initialPositionMs
-                    }
-                    onProgressChanged(mediaPlayer.time.coerceAtLeast(0L), mediaPlayer.length.coerceAtLeast(0L))
-                }
-                MediaPlayer.Event.EncounteredError -> {
-                    onBufferingChanged(false)
-                    onError()
-                }
-            }
+            } catch (_: Exception) {}
         }
 
         onDispose {
-            controller.mediaPlayer = null
-            mediaPlayer.stop()
-            mediaPlayer.detachViews()
-            mediaPlayer.release()
-            libVlc.release()
+            try {
+                controller.mediaPlayer = null
+                mediaPlayer.setEventListener(null)
+                mediaPlayer.stop()
+                mediaPlayer.detachViews()
+                mediaPlayer.release()
+                libVlc.release()
+            } catch (_: Exception) {}
         }
     }
 
     AndroidView(
         factory = { ctx ->
             VLCVideoLayout(ctx).apply {
-                mediaPlayer.attachViews(this, null, false, false)
+                try {
+                    mediaPlayer.attachViews(this, null, false, false)
+                } catch (_: Exception) {}
             }
-        },
-        update = { layout ->
-            mediaPlayer.attachViews(layout, null, false, false)
         },
         modifier = modifier.fillMaxSize()
     )
