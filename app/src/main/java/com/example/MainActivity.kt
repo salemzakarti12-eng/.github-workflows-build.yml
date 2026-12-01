@@ -344,6 +344,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun stopPlaybackCompletelyForTv() {
+        try {
+            mainViewModel.playerManager.saveCurrentPlaybackPosition()
+            mainViewModel.playerManager.stop()
+            mainViewModel.dismissMiniPlayer()
+        } catch (_: Exception) {}
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_UP) {
             when (event.keyCode) {
@@ -353,6 +361,9 @@ class MainActivity : ComponentActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_HOME -> {
+                    if (DeviceUtils.isTelevision(this)) {
+                        stopPlaybackCompletelyForTv()
+                    }
                     if (mainViewModel.currentScreen.value != Screen.DASHBOARD) {
                         mainViewModel.navigateTo(Screen.DASHBOARD)
                         return true
@@ -383,8 +394,7 @@ class MainActivity : ComponentActivity() {
 
             if (isTvOrBox) {
                 if (hasActiveStream) {
-                    mainViewModel.playerManager.saveCurrentPlaybackPosition()
-                    mainViewModel.playerManager.stop()
+                    stopPlaybackCompletelyForTv()
                 }
             } else if (hasActiveStream && isPlaying) {
                 enterPipMode()
@@ -396,8 +406,12 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         try {
             if (!isInPictureInPictureMode && !isChangingConfigurations) {
-                mainViewModel.playerManager.saveCurrentPlaybackPosition()
-                mainViewModel.playerManager.stop()
+                if (DeviceUtils.isTelevision(this)) {
+                    stopPlaybackCompletelyForTv()
+                } else {
+                    mainViewModel.playerManager.saveCurrentPlaybackPosition()
+                    mainViewModel.playerManager.stop()
+                }
             }
         } catch (_: Exception) {}
     }
@@ -407,6 +421,10 @@ class MainActivity : ComponentActivity() {
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (DeviceUtils.isTelevision(this)) {
+            isInPipModeState = false
+            return
+        }
         isInPipModeState = isInPictureInPictureMode
         if (isInPictureInPictureMode) {
             mainViewModel.playerManager.closeQuickChannelList()
@@ -621,7 +639,7 @@ fun HypnoStreamApp(
     }
 
     val showSplash = !initialLoadCompleted
-    val isPlayerOpen = (currentScreen == Screen.PLAYER && playerUiState.currentItem != null) || isInPipMode
+    val isPlayerOpen = (currentScreen == Screen.PLAYER && playerUiState.currentItem != null) || (isInPipMode && !isTv)
     val isMultiViewOpen = currentScreen == Screen.MULTI_VIEW
     val displayedBrowseScreen = if (currentScreen == Screen.PLAYER || currentScreen == Screen.MULTI_VIEW) {
         lastBrowseScreen
