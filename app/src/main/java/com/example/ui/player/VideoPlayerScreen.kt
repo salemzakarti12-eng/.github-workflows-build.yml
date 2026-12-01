@@ -152,6 +152,7 @@ import com.example.player.ExoPlayerManager
 import com.example.ui.PlayerEngine
 import com.example.ui.PlayerEnginePrefs
 import com.example.ui.VlcPlayerController
+import com.example.ui.VlcSubtitleStyle
 import com.example.ui.VlcVideoPlayer
 import com.example.ui.locale.LocalAppLanguage
 import com.example.ui.locale.LocalAppStrings
@@ -407,9 +408,11 @@ fun VideoPlayerScreen(
     var vlcCurrentPosMs by remember(currentItem?.id) { mutableLongStateOf(0L) }
     var vlcDurationMs by remember(currentItem?.id) { mutableLongStateOf(0L) }
     var vlcErrorMessage by remember(currentItem?.id) { mutableStateOf<String?>(null) }
+    var switchResumePosMs by remember(currentItem?.id) { mutableLongStateOf(0L) }
 
     LaunchedEffect(uiState.errorMessage, preferredEngine) {
         if (uiState.errorMessage != null && preferredEngine == PlayerEngine.AUTO && !useVlcEngine) {
+            switchResumePosMs = if (!isLive) uiState.currentPositionMs else 0L
             useVlcEngine = true
             vlcIsPlaying = true
         }
@@ -425,6 +428,10 @@ fun VideoPlayerScreen(
             vlcIsBuffering = false
             try {
                 playerManager.retryPlayback()
+                if (!isLive && switchResumePosMs > 2000L) {
+                    delay(450L)
+                    playerManager.seekTo(switchResumePosMs)
+                }
             } catch (_: Exception) {}
         }
     }
@@ -598,6 +605,17 @@ fun VideoPlayerScreen(
         }
     }
 
+    fun handleEngineToggle() {
+        val currentPos = if (useVlcEngine) vlcCurrentPosMs else uiState.currentPositionMs
+        switchResumePosMs = if (!isLive) currentPos else 0L
+        if (!useVlcEngine) {
+            vlcCurrentPosMs = switchResumePosMs
+        }
+        useVlcEngine = !useVlcEngine
+        vlcIsPlaying = true
+        playerManager.showControlsTemporarily()
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -613,6 +631,9 @@ fun VideoPlayerScreen(
                             )
                             subtitleStyleConfig = updated
                             SubtitleAppearancePrefs.save(context, updated)
+                            if (useVlcEngine) {
+                                switchResumePosMs = vlcCurrentPosMs
+                            }
                             return@onPreviewKeyEvent true
                         }
                         Key.DirectionDown -> {
@@ -621,6 +642,9 @@ fun VideoPlayerScreen(
                             )
                             subtitleStyleConfig = updated
                             SubtitleAppearancePrefs.save(context, updated)
+                            if (useVlcEngine) {
+                                switchResumePosMs = vlcCurrentPosMs
+                            }
                             return@onPreviewKeyEvent true
                         }
                         Key.Back, Key.Escape, Key.DirectionCenter, Key.Enter -> {
@@ -805,6 +829,14 @@ fun VideoPlayerScreen(
             VlcVideoPlayer(
                 streamUrl = currentItem!!.streamUrl,
                 isPlaying = vlcIsPlaying,
+                initialPositionMs = switchResumePosMs,
+                subtitleStyle = VlcSubtitleStyle(
+                    textColorRgb = subtitleStyleConfig.textColorRgb,
+                    bgColorRgb = subtitleStyleConfig.bgColorRgb,
+                    bgAlpha = subtitleStyleConfig.bgAlpha,
+                    textSizeScale = subtitleStyleConfig.textSizeScale,
+                    bottomPaddingFraction = subtitleStyleConfig.bottomPaddingFraction
+                ),
                 aspectRatioMode = uiState.aspectRatioMode,
                 controller = vlcController,
                 modifier = Modifier.fillMaxSize(),
@@ -919,6 +951,9 @@ fun VideoPlayerScreen(
                                     val updated = subtitleStyleConfig.copy(bottomPaddingFraction = newVal)
                                     subtitleStyleConfig = updated
                                     SubtitleAppearancePrefs.save(context, updated)
+                                    if (useVlcEngine) {
+                                        switchResumePosMs = vlcCurrentPosMs
+                                    }
                                 },
                                 valueRange = 0.02f..0.85f,
                                 colors = SliderDefaults.colors(
@@ -1229,14 +1264,7 @@ fun VideoPlayerScreen(
                     Spacer(modifier = Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
-                            onClick = {
-                                if (useVlcEngine) {
-                                    vlcErrorMessage = null
-                                    useVlcEngine = false
-                                } else {
-                                    useVlcEngine = true
-                                }
-                            },
+                            onClick = { handleEngineToggle() },
                             colors = ButtonDefaults.buttonColors(containerColor = playerColors.accent, contentColor = Slate950)
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1347,11 +1375,7 @@ fun VideoPlayerScreen(
                             PlayerEngineSwitchChip(
                                 isVlc = useVlcEngine,
                                 playerColors = playerColors,
-                                onClick = {
-                                    useVlcEngine = !useVlcEngine
-                                    vlcIsPlaying = true
-                                    playerManager.showControlsTemporarily()
-                                }
+                                onClick = { handleEngineToggle() }
                             )
 
                             Spacer(modifier = Modifier.width(8.dp))
@@ -1814,56 +1838,56 @@ fun VideoPlayerScreen(
                             .heightIn(max = 390.dp)
                             .verticalScroll(rememberScrollState())
                     ) {
-                        if (!useVlcEngine) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = { showTextColorPicker = true },
+                                border = BorderStroke(1.dp, Slate700),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
-                                OutlinedButton(
-                                    onClick = { showTextColorPicker = true },
-                                    border = BorderStroke(1.dp, Slate700),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(subtitleStyleConfig.textColorRgb or 0xFF000000.toInt()))
-                                            .border(1.dp, PureWhite, CircleShape)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (isAr) "لون النص" else "Text Color",
-                                        color = PureWhite,
-                                        fontSize = 12.sp,
-                                        maxLines = 1
-                                    )
-                                }
-
-                                OutlinedButton(
-                                    onClick = { showBgColorPicker = true },
-                                    border = BorderStroke(1.dp, Slate700),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Default.FormatColorFill, contentDescription = null, tint = playerColors.accent, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (isAr) "لون الخلفية" else "Background",
-                                        color = PureWhite,
-                                        fontSize = 12.sp,
-                                        maxLines = 1
-                                    )
-                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(subtitleStyleConfig.textColorRgb or 0xFF000000.toInt()))
+                                        .border(1.dp, PureWhite, CircleShape)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isAr) "لون النص" else "Text Color",
+                                    color = PureWhite,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
                             }
 
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
+                            OutlinedButton(
+                                onClick = { showBgColorPicker = true },
+                                border = BorderStroke(1.dp, Slate700),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
+                                Icon(Icons.Default.FormatColorFill, contentDescription = null, tint = playerColors.accent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isAr) "لون الخلفية" else "Background",
+                                    color = PureWhite,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (!useVlcEngine) {
                                 OutlinedButton(
                                     onClick = { showFontPickerDialog = true },
                                     border = BorderStroke(1.dp, Slate700),
@@ -1880,65 +1904,68 @@ fun VideoPlayerScreen(
                                         maxLines = 1
                                     )
                                 }
-
-                                OutlinedButton(
-                                    onClick = {
-                                        showSubtitleDialog = false
-                                        if (uiState.isControlsVisible) {
-                                            playerManager.toggleControlsVisibility()
-                                        }
-                                        isAdjustingSubtitlePosition = true
-                                    },
-                                    border = BorderStroke(1.dp, playerColors.accent.copy(alpha = 0.7f)),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Default.Height, contentDescription = null, tint = playerColors.accent, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (isAr) "مكان الترجمة" else "Position",
-                                        color = playerColors.accent,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                }
                             }
 
-                            Column {
-                                Row(
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = if (isAr) "حجم الخط:" else "Font Size:",
-                                        color = Slate300,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = "${(subtitleStyleConfig.textSizeScale * 100).toInt()}%",
-                                        color = playerColors.accent,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                Slider(
-                                    value = subtitleStyleConfig.textSizeScale,
-                                    onValueChange = { scale ->
-                                        val updated = subtitleStyleConfig.copy(textSizeScale = scale)
-                                        subtitleStyleConfig = updated
-                                        SubtitleAppearancePrefs.save(context, updated)
-                                    },
-                                    valueRange = 0.6f..2.0f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = playerColors.accent,
-                                        activeTrackColor = playerColors.accent,
-                                        inactiveTrackColor = Slate700
-                                    )
+                            OutlinedButton(
+                                onClick = {
+                                    showSubtitleDialog = false
+                                    if (uiState.isControlsVisible) {
+                                        playerManager.toggleControlsVisibility()
+                                    }
+                                    isAdjustingSubtitlePosition = true
+                                },
+                                border = BorderStroke(1.dp, playerColors.accent.copy(alpha = 0.7f)),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Height, contentDescription = null, tint = playerColors.accent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isAr) "مكان الترجمة" else "Position",
+                                    color = playerColors.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
                                 )
                             }
+                        }
+
+                        Column {
+                            Row(
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (isAr) "حجم الخط:" else "Font Size:",
+                                    color = Slate300,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${(subtitleStyleConfig.textSizeScale * 100).toInt()}%",
+                                    color = playerColors.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Slider(
+                                value = subtitleStyleConfig.textSizeScale,
+                                onValueChange = { scale ->
+                                    val updated = subtitleStyleConfig.copy(textSizeScale = scale)
+                                    subtitleStyleConfig = updated
+                                    SubtitleAppearancePrefs.save(context, updated)
+                                    if (useVlcEngine) {
+                                        switchResumePosMs = vlcCurrentPosMs
+                                    }
+                                },
+                                valueRange = 0.6f..2.0f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = playerColors.accent,
+                                    activeTrackColor = playerColors.accent,
+                                    inactiveTrackColor = Slate700
+                                )
+                            )
                         }
 
                         Text(
@@ -2160,6 +2187,9 @@ fun VideoPlayerScreen(
                     val updated = subtitleStyleConfig.copy(textColorRgb = rgb, textAlpha = safeAlpha)
                     subtitleStyleConfig = updated
                     SubtitleAppearancePrefs.save(context, updated)
+                    if (useVlcEngine) {
+                        switchResumePosMs = vlcCurrentPosMs
+                    }
                 },
                 onDismiss = { showTextColorPicker = false }
             )
@@ -2176,6 +2206,9 @@ fun VideoPlayerScreen(
                     val updated = subtitleStyleConfig.copy(bgColorRgb = rgb, bgAlpha = alpha)
                     subtitleStyleConfig = updated
                     SubtitleAppearancePrefs.save(context, updated)
+                    if (useVlcEngine) {
+                        switchResumePosMs = vlcCurrentPosMs
+                    }
                 },
                 onDismiss = { showBgColorPicker = false }
             )
