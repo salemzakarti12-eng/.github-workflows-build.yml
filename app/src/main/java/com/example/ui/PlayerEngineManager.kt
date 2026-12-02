@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.content.Context
 import android.net.Uri
+import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -49,6 +50,39 @@ object PlayerEnginePrefs {
         } catch (e: Exception) {
             PlayerEngine.AUTO
         }
+    }
+}
+
+object VlcPositionBridge {
+    @Volatile
+    var activeStreamUrl: String? = null
+
+    @Volatile
+    var lastPositionMs: Long = 0L
+
+    @Volatile
+    var lastDurationMs: Long = 0L
+
+    fun update(streamUrl: String, posMs: Long, durationMs: Long) {
+        if (posMs > 0L) {
+            activeStreamUrl = streamUrl
+            lastPositionMs = posMs
+            lastDurationMs = durationMs
+        }
+    }
+
+    fun clear() {
+        activeStreamUrl = null
+        lastPositionMs = 0L
+        lastDurationMs = 0L
+    }
+
+    fun saveDirectToPrefs(context: Context, itemKey: String, posMs: Long) {
+        if (posMs <= 5_000L || itemKey.isBlank()) return
+        try {
+            val prefs = context.getSharedPreferences("hypnostream_playback_positions", Context.MODE_PRIVATE)
+            prefs.edit().putLong(itemKey, posMs).apply()
+        } catch (_: Exception) {}
     }
 }
 
@@ -236,13 +270,13 @@ fun VlcVideoPlayer(
     val subMarginPx = (subtitleStyle.bottomPaddingFraction * 650f).toInt().coerceIn(10, 600)
 
     var lastKnownTimeMs by remember(streamUrl) { mutableLongStateOf(initialPositionMs) }
-    var videoLayoutRef by remember { mutableStateOf<VLCVideoLayout?>(null) }
+    var isViewAttached by remember { mutableStateOf(false) }
 
     val styleSignature = "${textColorDec}_${bgColorDec}_${bgOpacity}_${subScalePercent}_${subMarginPx}"
 
     val libVlc = remember(styleSignature) {
         LibVLC(
-            context,
+            context.applicationContext,
             arrayListOf(
                 "--no-drop-late-frames",
                 "--no-skip-frames",
@@ -264,7 +298,8 @@ fun VlcVideoPlayer(
         MediaPlayer(libVlc).also { controller.mediaPlayer = it }
     }
 
-    LaunchedEffect(isPlaying, mediaPlayer) {
+    LaunchedEffect(isPlaying, mediaPlayer, isViewAttached) {
+        if (!isViewAttached) return@LaunchedEffect
         try {
             if (isPlaying) {
                 if (!mediaPlayer.isPlaying) mediaPlayer.play()
@@ -274,7 +309,8 @@ fun VlcVideoPlayer(
         } catch (_: Exception) {}
     }
 
-    LaunchedEffect(aspectRatioMode, mediaPlayer) {
+    LaunchedEffect(aspectRatioMode, mediaPlayer, isViewAttached) {
+        if (!isViewAttached) return@LaunchedEffect
         try {
             mediaPlayer.videoScale = when (aspectRatioMode) {
                 AspectRatioMode.FIT -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
@@ -286,41 +322,18 @@ fun VlcVideoPlayer(
         } catch (_: Exception) {}
     }
 
-    DisposableEffect(streamUrl, mediaPlayer, videoLayoutRef) {
-        val layout = videoLayoutRef
-        if (layout != null) {
-            try {
-                mediaPlayer.attachViews(layout, null, false, false)
-            } catch (_: Exception) {}
+    DisposableEffect(streamUrl, mediaPlayer, isViewAttached) {
+        if (!isViewAttached) {
+            return@DisposableEffect onDispose {}
         }
 
         val resumeTargetMs = if (lastKnownTimeMs > 2000L) lastKnownTimeMs else initialPositionMs
         var didRestoreInitialSeek = false
+        var isDisposed = false
         onBufferingChanged(true)
 
-        try {
-            val media = Media(libVlc, Uri.parse(streamUrl)).apply {
-                setHWDecoderEnabled(true, false)
-                addOption(":network-caching=1500")
-                addOption(":http-reconnect")
-                addOption(":http-user-agent=ExoPlayerLib/2.19.1 (Linux; Android 14) HypnoStream")
-                addOption(":freetype-color=$textColorDec")
-                addOption(":freetype-background-color=$bgColorDec")
-                addOption(":freetype-background-opacity=$bgOpacity")
-                addOption(":sub-text-scale=$subScalePercent")
-                addOption(":sub-margin=$subMarginPx")
-            }
-            mediaPlayer.media = media
-            media.release()
-            if (isPlaying) {
-                mediaPlayer.play()
-            }
-        } catch (_: Exception) {
-            onBufferingChanged(false)
-            onError()
-        }
-
         mediaPlayer.setEventListener { event ->
+            if (isDisposed) return@setEventListener
             try {
                 when (event.type) {
                     MediaPlayer.Event.Buffering -> {
@@ -340,8 +353,12 @@ fun VlcVideoPlayer(
                             mediaPlayer.time = resumeTargetMs
                         }
                         val current = mediaPlayer.time.coerceAtLeast(0L)
-                        if (current > 0L) lastKnownTimeMs = current
-                        onProgressChanged(current, mediaPlayer.length.coerceAtLeast(0L))
+                        val total = mediaPlayer.length.coerceAtLeast(0L)
+                        if (current > 0L) {
+                            lastKnownTimeMs = current
+                            VlcPositionBridge.update(streamUrl, current, total)
+                        }
+                        onProgressChanged(current, total)
                     }
                     MediaPlayer.Event.EncounteredError -> {
                         onBufferingChanged(false)
@@ -351,13 +368,49 @@ fun VlcVideoPlayer(
             } catch (_: Exception) {}
         }
 
+        try {
+            val media = Media(libVlc, Uri.parse(streamUrl)).apply {
+                setHWDecoderEnabled(true, true)
+                addOption(":network-caching=1500")
+                addOption(":http-reconnect")
+                addOption(":http-user-agent=ExoPlayerLib/2.19.1 (Linux; Android 14) HypnoStream")
+                addOption(":freetype-color=$textColorDec")
+                addOption(":freetype-background-color=$bgColorDec")
+                addOption(":freetype-background-opacity=$bgOpacity")
+                addOption(":sub-text-scale=$subScalePercent")
+                addOption(":sub-margin=$subMarginPx")
+            }
+            mediaPlayer.media = media
+            media.release()
+            if (isPlaying) {
+                mediaPlayer.play()
+            }
+        } catch (_: Exception) {
+            onBufferingChanged(false)
+            onError()
+        }
+
         onDispose {
+            isDisposed = true
             try {
                 val current = mediaPlayer.time.coerceAtLeast(0L)
-                if (current > 0L) lastKnownTimeMs = current
-                controller.mediaPlayer = null
+                val total = mediaPlayer.length.coerceAtLeast(0L)
+                if (current > 0L) {
+                    lastKnownTimeMs = current
+                    VlcPositionBridge.update(streamUrl, current, total)
+                }
                 mediaPlayer.setEventListener(null)
-                mediaPlayer.stop()
+                if (mediaPlayer.isPlaying) {
+                    mediaPlayer.stop()
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    DisposableEffect(mediaPlayer) {
+        onDispose {
+            try {
+                controller.mediaPlayer = null
                 mediaPlayer.detachViews()
                 mediaPlayer.release()
                 libVlc.release()
@@ -367,7 +420,24 @@ fun VlcVideoPlayer(
 
     AndroidView(
         factory = { ctx ->
-            VLCVideoLayout(ctx).also { videoLayoutRef = it }
+            VLCVideoLayout(ctx).apply {
+                addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) {
+                        try {
+                            mediaPlayer.detachViews()
+                            mediaPlayer.attachViews(this@apply, null, false, false)
+                            isViewAttached = true
+                        } catch (_: Exception) {}
+                    }
+
+                    override fun onViewDetachedFromWindow(v: View) {
+                        isViewAttached = false
+                        try {
+                            mediaPlayer.detachViews()
+                        } catch (_: Exception) {}
+                    }
+                })
+            }
         },
         modifier = modifier.fillMaxSize()
     )
