@@ -143,6 +143,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
@@ -151,6 +152,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -257,7 +259,20 @@ class MainActivity : ComponentActivity() {
             val layoutDirection = if (isRtlLanguage(currentLanguage)) LayoutDirection.Rtl else LayoutDirection.Ltr
             val strings = remember(currentLanguage) { getAppStrings(currentLanguage) }
 
+            val baseDensity = LocalDensity.current
+            val effectiveDensity = remember(baseDensity, isDexDevice) {
+                if (isDexDevice) {
+                    Density(
+                        density = baseDensity.density * 1.35f,
+                        fontScale = baseDensity.fontScale * 1.15f
+                    )
+                } else {
+                    baseDensity
+                }
+            }
+
             CompositionLocalProvider(
+                LocalDensity provides effectiveDensity,
                 LocalIsTelevision provides isTelevision,
                 LocalAppLanguage provides currentLanguage,
                 LocalAppStrings provides strings,
