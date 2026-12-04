@@ -140,7 +140,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import coil.compose.AsyncImage
@@ -409,6 +408,7 @@ fun VideoPlayerScreen(
     var vlcDurationMs by remember(currentItem?.id) { mutableLongStateOf(0L) }
     var vlcErrorMessage by remember(currentItem?.id) { mutableStateOf<String?>(null) }
     var switchResumePosMs by remember(currentItem?.id) { mutableLongStateOf(0L) }
+    var vlcAudioOffsetMs by remember(currentItem?.id) { mutableLongStateOf(0L) }
 
     LaunchedEffect(uiState.errorMessage, preferredEngine) {
         if (uiState.errorMessage != null && preferredEngine == PlayerEngine.AUTO && !useVlcEngine) {
@@ -1725,22 +1725,123 @@ fun VideoPlayerScreen(
                     )
                 },
                 text = {
-                    if (useVlcEngine) {
-                        val vlcAudioTracks = remember(showAudioDialog) { vlcController.getAudioTracks() }
-                        val selectedId = remember(showAudioDialog) { vlcController.getSelectedAudioTrackId() }
-                        if (vlcAudioTracks.isEmpty()) {
-                            Text(
-                                text = if (isAr) "لا توجد مسارات صوتية إضافية" else "No alternate audio tracks found",
-                                color = Slate300
-                            )
-                        } else {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        // --- Audio Sync Control ---
+                        Surface(
+                            color = Slate850,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Slate700),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 260.dp)
-                                    .verticalScroll(rememberScrollState())
+                                modifier = Modifier.padding(12.dp)
                             ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = if (isAr) "مزامنة الصوت (Audio Sync):" else "Audio Sync Offset:",
+                                        color = playerColors.accent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (useVlcEngine) {
+                                            "${String.format(Locale.US, "%+.2f", vlcAudioOffsetMs / 1000f)}s"
+                                        } else {
+                                            "VLC Only"
+                                        },
+                                        color = PureWhite,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+
+                                if (useVlcEngine) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                vlcAudioOffsetMs -= 100L
+                                                vlcController.setAudioDelayMs(vlcAudioOffsetMs)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("-0.1s", color = PureWhite, fontSize = 12.sp)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                vlcAudioOffsetMs = 0L
+                                                vlcController.setAudioDelayMs(0L)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("0.0s", color = playerColors.accent, fontSize = 12.sp)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                vlcAudioOffsetMs += 100L
+                                                vlcController.setAudioDelayMs(vlcAudioOffsetMs)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("+0.1s", color = PureWhite, fontSize = 12.sp)
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = if (isAr) "حوّل إلى VLC لضبط مزامنة الصوت" else "Switch to VLC to adjust audio sync",
+                                            color = Slate300,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                showAudioDialog = false
+                                                handleEngineToggle()
+                                            }
+                                        ) {
+                                            Text(
+                                                text = if (isAr) "تفعيل VLC" else "Use VLC",
+                                                color = playerColors.accent,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // --------------------------
+
+                        if (useVlcEngine) {
+                            val vlcAudioTracks = remember(showAudioDialog) { vlcController.getAudioTracks() }
+                            val selectedId = remember(showAudioDialog) { vlcController.getSelectedAudioTrackId() }
+                            if (vlcAudioTracks.isEmpty()) {
+                                Text(
+                                    text = if (isAr) "لا توجد مسارات صوتية إضافية" else "No alternate audio tracks found",
+                                    color = Slate300
+                                )
+                            } else {
                                 vlcAudioTracks.forEach { track ->
                                     val isSelected = track.id == selectedId
                                     Surface(
@@ -1767,21 +1868,13 @@ fun VideoPlayerScreen(
                                     }
                                 }
                             }
-                        }
-                    } else {
-                        if (uiState.audioTracks.isEmpty()) {
-                            Text(
-                                text = if (isAr) "لا توجد مسارات صوتية إضافية" else "No alternate audio tracks found",
-                                color = Slate300
-                            )
                         } else {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 260.dp)
-                                    .verticalScroll(rememberScrollState())
-                            ) {
+                            if (uiState.audioTracks.isEmpty()) {
+                                Text(
+                                    text = if (isAr) "لا توجد مسارات صوتية إضافية" else "No alternate audio tracks found",
+                                    color = Slate300
+                                )
+                            } else {
                                 uiState.audioTracks.forEach { track ->
                                     Surface(
                                         color = if (track.isSelected) playerColors.accentSoft else Slate850,
