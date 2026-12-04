@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.CaptioningManager
 import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -344,13 +345,13 @@ private fun PlayerView.applySubtitleAppearance(config: SubtitleAppearanceConfig)
     val fgColor = combineRgbWithAlpha(config.textColorRgb, config.textAlpha)
     val bgColor = combineRgbWithAlpha(config.bgColorRgb, config.bgAlpha)
     val edgeType = if (config.bgAlpha < 0.25f) {
-        CaptionStyleCompat.EDGE_TYPE_OUTLINE
+        CaptioningManager.CaptionStyle.EDGE_TYPE_OUTLINE
     } else {
-        CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
+        CaptioningManager.CaptionStyle.EDGE_TYPE_DROP_SHADOW
     }
     val typeface = SubtitleAppearancePrefs.resolveTypeface(config)
 
-    val captionStyle = CaptionStyleCompat(
+    val nativeStyle = CaptioningManager.CaptionStyle(
         fgColor,
         bgColor,
         AndroidColor.TRANSPARENT,
@@ -363,7 +364,7 @@ private fun PlayerView.applySubtitleAppearance(config: SubtitleAppearanceConfig)
         layoutDirection = View.LAYOUT_DIRECTION_LOCALE
         setApplyEmbeddedStyles(false)
         setApplyEmbeddedFontSizes(false)
-        setStyle(captionStyle)
+        setStyle(androidx.media3.ui.CaptionStyleCompat.createFromCaptionStyle(nativeStyle))
         setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * config.textSizeScale)
         setBottomPaddingFraction(config.bottomPaddingFraction)
     }
