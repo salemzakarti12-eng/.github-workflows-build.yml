@@ -391,6 +391,7 @@ fun VideoPlayerScreen(
     val isTv = LocalIsTelevision.current
     val playerRootFocus = remember { FocusRequester() }
     val playPauseFocus = remember { FocusRequester() }
+    val audioButtonFocus = remember { FocusRequester() }
 
     val currentItem = uiState.currentItem
     val isLive = currentItem?.type == IptvType.LIVE_TV || playerManager.isCurrentStreamLive()
@@ -530,10 +531,14 @@ fun VideoPlayerScreen(
         } catch (_: Exception) {}
     }
 
-    LaunchedEffect(uiState.isControlsVisible) {
+    LaunchedEffect(uiState.isControlsVisible, isLive) {
         if (uiState.isControlsVisible) {
             try {
-                playPauseFocus.requestFocus()
+                if (isLive) {
+                    audioButtonFocus.requestFocus()
+                } else {
+                    playPauseFocus.requestFocus()
+                }
             } catch (_: Exception) {}
         } else {
             try {
@@ -1385,6 +1390,7 @@ fun VideoPlayerScreen(
                                 icon = Icons.Default.Audiotrack,
                                 contentDescription = strings.audio,
                                 playerColors = playerColors,
+                                focusRequester = audioButtonFocus,
                                 onClick = { showAudioDialog = true }
                             )
 
