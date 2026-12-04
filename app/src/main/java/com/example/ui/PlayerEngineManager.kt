@@ -173,6 +173,20 @@ class VlcPlayerController {
         } catch (_: Exception) {}
     }
 
+    fun setAudioDelayMs(offsetMs: Long) {
+        try {
+            mediaPlayer?.audioDelay = offsetMs * 1000L
+        } catch (_: Exception) {}
+    }
+
+    fun getAudioDelayMs(): Long {
+        return try {
+            (mediaPlayer?.audioDelay ?: 0L) / 1000L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
     fun addExternalSubtitle(uri: Uri) {
         try {
             mediaPlayer?.addSlave(IMedia.Slave.Type.Subtitle, uri, true)
