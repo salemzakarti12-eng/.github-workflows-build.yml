@@ -24,6 +24,8 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
 
       - name: Decode Permanent Keystore & Configure Release Signing
         env:
@@ -57,7 +59,7 @@ jobs:
           python3 scripts/generate_tv_banner.py
 
       - name: Build Release APK Using Gradle
-        run: gradle assembleRelease
+        run: gradle clean assembleRelease --no-build-cache --no-configuration-cache
 
       - name: Copy Signed Release APK
         run: |
