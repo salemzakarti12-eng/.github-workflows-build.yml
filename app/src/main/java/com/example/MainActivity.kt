@@ -181,6 +181,7 @@ import com.example.ui.locale.getAppStrings
 import com.example.ui.locale.isRtlLanguage
 import com.example.ui.player.MultiViewScreen
 import com.example.ui.player.VideoPlayerScreen
+import com.example.ui.series.MovieDetailScreen
 import com.example.ui.series.SeriesDetailScreen
 import com.example.ui.sources.SourcesScreen
 import com.example.ui.theme.AccentCyan
@@ -208,6 +209,7 @@ class MainActivity : ComponentActivity() {
     private var showExitDialogState by mutableStateOf(false)
     private var lastBrowseScreenState by mutableStateOf(Screen.DASHBOARD)
     private var previousScreenBeforeSeriesDetailState by mutableStateOf(Screen.SERIES)
+    private var previousScreenBeforeMovieDetailState by mutableStateOf(Screen.MOVIES)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -288,6 +290,9 @@ class MainActivity : ComponentActivity() {
                         onSeriesDetailOpenedFrom = { origin ->
                             previousScreenBeforeSeriesDetailState = origin
                         },
+                        onMovieDetailOpenedFrom = { origin ->
+                            previousScreenBeforeMovieDetailState = origin
+                        },
                         onNavigateBack = { handleSystemBackNavigation() },
                         onFinishApp = {
                             mainViewModel.playerManager.saveCurrentPlaybackPosition()
@@ -347,6 +352,13 @@ class MainActivity : ComponentActivity() {
                 val returnTarget = when (previousScreenBeforeSeriesDetailState) {
                     Screen.HISTORY, Screen.DASHBOARD, Screen.SERIES -> previousScreenBeforeSeriesDetailState
                     else -> Screen.SERIES
+                }
+                mainViewModel.navigateTo(returnTarget)
+            }
+            screen == Screen.MOVIE_DETAIL -> {
+                val returnTarget = when (previousScreenBeforeMovieDetailState) {
+                    Screen.HISTORY, Screen.DASHBOARD, Screen.MOVIES -> previousScreenBeforeMovieDetailState
+                    else -> Screen.MOVIES
                 }
                 mainViewModel.navigateTo(returnTarget)
             }
@@ -467,6 +479,7 @@ fun HypnoStreamApp(
     onShowExitDialogChange: (Boolean) -> Unit = {},
     onLastBrowseScreenChange: (Screen) -> Unit = {},
     onSeriesDetailOpenedFrom: (Screen) -> Unit = {},
+    onMovieDetailOpenedFrom: (Screen) -> Unit = {},
     onNavigateBack: () -> Unit = {},
     onFinishApp: () -> Unit = {}
 ) {
@@ -503,6 +516,9 @@ fun HypnoStreamApp(
     val searchQuery by viewModel.searchQuery.collectAsState()
     val selectedCategory by viewModel.selectedCategory.collectAsState()
     val playerUiState by viewModel.playerUiState.collectAsState()
+    val selectedMovie by viewModel.selectedMovie.collectAsState()
+    val movieDetails by viewModel.movieDetails.collectAsState()
+    val isMovieLoading by viewModel.isMovieLoading.collectAsState()
     val seriesDetails by viewModel.seriesDetails.collectAsState()
     val currentSeriesEpisodes by viewModel.currentSeriesEpisodes.collectAsState()
     val isSeriesLoading by viewModel.isSeriesLoading.collectAsState()
@@ -558,10 +574,11 @@ fun HypnoStreamApp(
     val startPlaybackAndTrackOrigin = { item: IptvItem ->
         val originScreen = when (currentScreen) {
             Screen.SERIES_DETAIL -> Screen.SERIES_DETAIL
+            Screen.MOVIE_DETAIL -> Screen.MOVIE_DETAIL
             Screen.LIVE_CHANNELS, Screen.MOVIES, Screen.SERIES, Screen.EPG_GUIDE -> currentScreen
             else -> when (item.type) {
                 IptvType.SERIES -> Screen.SERIES_DETAIL
-                IptvType.MOVIE -> Screen.MOVIES
+                IptvType.MOVIE -> Screen.MOVIE_DETAIL
                 IptvType.LIVE_TV -> Screen.LIVE_CHANNELS
             }
         }
@@ -602,10 +619,15 @@ fun HypnoStreamApp(
                     }
                     Screen.SERIES_DETAIL
                 }
+                activeItem.type == IptvType.MOVIE -> {
+                    if (selectedMovie == null) {
+                        viewModel.openMovieDetail(activeItem)
+                    }
+                    Screen.MOVIE_DETAIL
+                }
                 lastPlayingSourceScreen != null && lastPlayingSourceScreen != Screen.PLAYER -> {
                     lastPlayingSourceScreen!!
                 }
-                activeItem.type == IptvType.MOVIE -> Screen.MOVIES
                 else -> Screen.LIVE_CHANNELS
             }
 
@@ -623,15 +645,22 @@ fun HypnoStreamApp(
     }
 
     val handleOpenHistoryOrDashboardItem = { item: IptvItem ->
-        if (item.type == IptvType.SERIES) {
-            onSeriesDetailOpenedFrom(currentScreen)
-            val matchedSeries = viewModel.repository.getAllSeries().firstOrNull {
-                it.name.equals(item.name, ignoreCase = true) ||
-                (!item.seriesTitle.isNullOrBlank() && it.seriesTitle?.equals(item.seriesTitle, ignoreCase = true) == true)
-            } ?: item
-            viewModel.openSeriesDetail(matchedSeries)
-        } else {
-            handlePlayWithResumePrompt(item)
+        when (item.type) {
+            IptvType.SERIES -> {
+                onSeriesDetailOpenedFrom(currentScreen)
+                val matchedSeries = viewModel.repository.getAllSeries().firstOrNull {
+                    it.name.equals(item.name, ignoreCase = true) ||
+                    (!item.seriesTitle.isNullOrBlank() && it.seriesTitle?.equals(item.seriesTitle, ignoreCase = true) == true)
+                } ?: item
+                viewModel.openSeriesDetail(matchedSeries)
+            }
+            IptvType.MOVIE -> {
+                onMovieDetailOpenedFrom(currentScreen)
+                viewModel.openMovieDetail(item)
+            }
+            else -> {
+                handlePlayWithResumePrompt(item)
+            }
         }
     }
 
@@ -740,13 +769,47 @@ fun HypnoStreamApp(
                         onSearchChange = { viewModel.setSearchQuery(it) },
                         onCategoryChange = { viewModel.setSelectedCategory(it) },
                         onLoadMore = { viewModel.loadMoreItems() },
-                        onPlayItem = { handlePlayWithResumePrompt(it) },
+                        onPlayItem = { item ->
+                            if (item.type == IptvType.MOVIE || displayedBrowseScreen == Screen.MOVIES) {
+                                onMovieDetailOpenedFrom(Screen.MOVIES)
+                                viewModel.openMovieDetail(item)
+                            } else {
+                                handlePlayWithResumePrompt(item)
+                            }
+                        },
                         onOpenSeries = { seriesItem ->
                             onSeriesDetailOpenedFrom(Screen.SERIES)
                             viewModel.openSeriesDetail(seriesItem)
                         },
                         onToggleFavorite = { viewModel.toggleFavorite(it) },
                         onOpenMultiView = { viewModel.openMultiView() },
+                        onBack = { performBack() }
+                    )
+                }
+
+                Screen.MOVIE_DETAIL -> {
+                    val currentMov = selectedMovie
+                    val isMovFav = currentMov != null && (
+                        favorites.contains("${IptvType.MOVIE.name}::${currentMov.id}") ||
+                        favorites.contains(currentMov.id)
+                    )
+                    MovieDetailScreen(
+                        movie = currentMov,
+                        details = movieDetails,
+                        isLoading = isMovieLoading,
+                        isFavorite = isMovFav,
+                        onPlayMovie = { mov ->
+                            lastPlayingSourceScreen = Screen.MOVIE_DETAIL
+                            viewModel.playStream(mov)
+                        },
+                        onRestartMovie = { mov ->
+                            viewModel.playerManager.clearSavedPosition(mov)
+                            lastPlayingSourceScreen = Screen.MOVIE_DETAIL
+                            viewModel.playStream(mov)
+                        },
+                        onToggleFavorite = { mov ->
+                            viewModel.toggleFavorite(mov)
+                        },
                         onBack = { performBack() }
                     )
                 }
@@ -819,7 +882,9 @@ fun HypnoStreamApp(
                             .padding(vertical = 8.dp)
                     ) {
                         navItems.forEach { (screen, icon, label) ->
-                            val isSelected = displayedBrowseScreen == screen || (screen == Screen.SERIES && displayedBrowseScreen == Screen.SERIES_DETAIL)
+                            val isSelected = displayedBrowseScreen == screen ||
+                                (screen == Screen.SERIES && displayedBrowseScreen == Screen.SERIES_DETAIL) ||
+                                (screen == Screen.MOVIES && displayedBrowseScreen == Screen.MOVIE_DETAIL)
                             val navInteraction = remember { MutableInteractionSource() }
                             val isNavFocused by navInteraction.collectIsFocusedAsState()
 
@@ -915,7 +980,9 @@ fun HypnoStreamApp(
                                 .testTag("main_navigation_bar")
                         ) {
                             navItems.forEach { (screen, icon, label) ->
-                                val isSelected = displayedBrowseScreen == screen || (screen == Screen.SERIES && displayedBrowseScreen == Screen.SERIES_DETAIL)
+                                val isSelected = displayedBrowseScreen == screen ||
+                                    (screen == Screen.SERIES && displayedBrowseScreen == Screen.SERIES_DETAIL) ||
+                                    (screen == Screen.MOVIES && displayedBrowseScreen == Screen.MOVIE_DETAIL)
                                 val navInteraction = remember { MutableInteractionSource() }
                                 val isNavFocused by navInteraction.collectIsFocusedAsState()
 
