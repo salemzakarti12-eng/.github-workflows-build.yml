@@ -81,7 +81,6 @@ import com.example.model.SeriesEpisode
 import com.example.ui.locale.LocalAppLanguage
 import com.example.ui.locale.LocalAppStrings
 import com.example.ui.theme.AccentCyan
-import com.example.ui.theme.AccentGold
 import com.example.ui.theme.AccentRed
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.Slate300
@@ -92,6 +91,8 @@ import com.example.ui.theme.Slate850
 import com.example.ui.theme.Slate900
 import com.example.ui.theme.Slate950
 import kotlinx.coroutines.delay
+
+private val GoldStarColor = Color(0xFFFBBF24)
 
 @Composable
 fun SeriesDetailScreen(
@@ -254,7 +255,7 @@ fun SeriesDetailScreen(
                                 Icon(
                                     imageVector = Icons.Default.Star,
                                     contentDescription = null,
-                                    tint = AccentGold,
+                                    tint = GoldStarColor,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -262,7 +263,7 @@ fun SeriesDetailScreen(
                                     text = details.rating,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = AccentGold
+                                    color = GoldStarColor
                                 )
                             }
                         }
@@ -612,7 +613,7 @@ fun MovieDetailScreen(
                                     text = "★ $rating",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFFBBF24),
+                                    color = GoldStarColor,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
