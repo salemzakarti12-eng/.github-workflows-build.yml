@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.IptvRepository
+import com.example.data.MovieDetailsInfo
 import com.example.model.CategoryInfo
 import com.example.model.IptvItem
 import com.example.model.IptvSource
@@ -31,6 +32,7 @@ enum class Screen {
     LIVE_CHANNELS,
     EPG_GUIDE,
     MOVIES,
+    MOVIE_DETAIL,
     SERIES,
     SERIES_DETAIL,
     SOURCES,
@@ -157,6 +159,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.clearHistory()
     }
 
+    private val _selectedMovie = MutableStateFlow<IptvItem?>(null)
+    val selectedMovie: StateFlow<IptvItem?> = _selectedMovie.asStateFlow()
+
+    private val _movieDetails = MutableStateFlow<MovieDetailsInfo?>(null)
+    val movieDetails: StateFlow<MovieDetailsInfo?> = _movieDetails.asStateFlow()
+
+    private val _isMovieLoading = MutableStateFlow(false)
+    val isMovieLoading: StateFlow<Boolean> = _isMovieLoading.asStateFlow()
+
     private val _selectedSeries = MutableStateFlow<IptvItem?>(null)
     val selectedSeries: StateFlow<IptvItem?> = _selectedSeries.asStateFlow()
 
@@ -206,7 +217,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.movieCategories,
         repository.seriesCategories
     ) { screen, lastBrowse, liveCats, movCats, serCats ->
-        val effectiveScreen = if (screen == Screen.PLAYER || screen == Screen.SERIES_DETAIL || screen == Screen.MULTI_VIEW) {
+        val effectiveScreen = if (screen == Screen.PLAYER || screen == Screen.SERIES_DETAIL || screen == Screen.MOVIE_DETAIL || screen == Screen.MULTI_VIEW) {
             lastBrowse
         } else {
             screen
@@ -235,7 +246,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _searchQuery,
         combine(_displayLimit, _dataRefreshTrigger) { limit, _ -> limit }
     ) { screen, lastBrowse, category, query, limit ->
-        val effectiveScreen = if (screen == Screen.PLAYER || screen == Screen.SERIES_DETAIL || screen == Screen.MULTI_VIEW) {
+        val effectiveScreen = if (screen == Screen.PLAYER || screen == Screen.SERIES_DETAIL || screen == Screen.MOVIE_DETAIL || screen == Screen.MULTI_VIEW) {
             lastBrowse
         } else {
             screen
@@ -338,7 +349,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun playStream(item: IptvItem) {
         val resolvedType = when {
             item.type == IptvType.MOVIE || item.type == IptvType.SERIES -> item.type
-            _currentScreen.value == Screen.MOVIES || _lastBrowseScreen.value == Screen.MOVIES -> IptvType.MOVIE
+            _currentScreen.value == Screen.MOVIES || _currentScreen.value == Screen.MOVIE_DETAIL || _lastBrowseScreen.value == Screen.MOVIES -> IptvType.MOVIE
             _currentScreen.value == Screen.SERIES || _currentScreen.value == Screen.SERIES_DETAIL || _lastBrowseScreen.value == Screen.SERIES -> IptvType.SERIES
             item.group.contains("Series", ignoreCase = true) ||
             item.group.contains("مسلسل", ignoreCase = true) ||
@@ -368,6 +379,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playerManager.playItem(normalizedItem)
         navigateTo(Screen.PLAYER)
         verifyConcurrentUsage(isMultiView = false)
+    }
+
+    fun openMovieDetail(item: IptvItem) {
+        val movieItem = item.copy(type = IptvType.MOVIE)
+        _selectedMovie.value = movieItem
+        _movieDetails.value = null
+        _isMovieLoading.value = true
+        navigateTo(Screen.MOVIE_DETAIL)
+        viewModelScope.launch {
+            _movieDetails.value = repository.getMovieDetails(movieItem)
+            _isMovieLoading.value = false
+        }
     }
 
     fun openSeriesDetail(item: IptvItem) {
@@ -447,7 +470,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleFavorite(item: IptvItem) {
-        repository.toggleFavorite(item.id)
+        repository.toggleFavorite(item.id, item.type)
     }
 
     fun connectXtream(serverUrl: String, user: String, pass: String, name: String) {
