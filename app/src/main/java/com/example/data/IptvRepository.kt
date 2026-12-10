@@ -1062,6 +1062,87 @@ class IptvRepository(context: Context) {
         )
     }
 
+    suspend fun getMovieDetails(movieItem: IptvItem): MovieDetailsInfo = withContext(Dispatchers.IO) {
+        val active = _activeSource.value
+        if (active != null && active.type == SourceType.XTREAM_CODES) {
+            try {
+                val rawVodId = movieItem.id
+                    .removePrefix("xtream_movie_")
+                    .removePrefix("xtream_vod_")
+                    .substringBefore(".")
+                    .trim()
+
+                val baseUrl = normalizeServerUrl(active.serverUrl)
+                val url = "$baseUrl/player_api.php?username=${active.username.trim()}&password=${active.password.trim()}&action=get_vod_info&vod_id=$rawVodId"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "IPTVSmartersPlayer")
+                    .build()
+
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        if (body.isNotBlank()) {
+                            val root = JSONObject(body)
+                            val info = root.optJSONObject("info")
+                            val movieData = root.optJSONObject("movie_data")
+
+                            if (info != null) {
+                                var backdrop: String? = null
+                                val backdropArr = info.optJSONArray("backdrop_path")
+                                if (backdropArr != null && backdropArr.length() > 0) {
+                                    backdrop = backdropArr.optString(0).takeIf { it.isNotBlank() }
+                                } else {
+                                    backdrop = info.optString("backdrop_path", "").takeIf { it.isNotBlank() && it != "null" }
+                                }
+
+                                val cover = info.optString("movie_image", "")
+                                    .ifBlank { info.optString("cover_big", "") }
+                                    .ifBlank { movieItem.logoUrl ?: "" }
+                                    .ifBlank { null }
+
+                                return@withContext MovieDetailsInfo(
+                                    movieId = movieItem.id,
+                                    title = movieData?.optString("name", "")?.ifBlank { null }
+                                        ?: info.optString("name", "").ifBlank { movieItem.name },
+                                    coverUrl = cover,
+                                    backdropUrl = backdrop ?: cover,
+                                    plot = info.optString("plot", "")
+                                        .ifBlank { info.optString("description", "") }
+                                        .ifBlank { null },
+                                    cast = info.optString("cast", "")
+                                        .ifBlank { info.optString("actors", "") }
+                                        .ifBlank { null },
+                                    director = info.optString("director", "").ifBlank { null },
+                                    genre = info.optString("genre", "").ifBlank { movieItem.group },
+                                    releaseDate = info.optString("releasedate", "")
+                                        .ifBlank { info.optString("releaseDate", "") }
+                                        .ifBlank { null },
+                                    duration = info.optString("duration", "").ifBlank { null },
+                                    rating = info.optString("rating", "").ifBlank { movieItem.rating }
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        MovieDetailsInfo(
+            movieId = movieItem.id,
+            title = movieItem.name,
+            coverUrl = movieItem.logoUrl,
+            backdropUrl = movieItem.logoUrl,
+            plot = null,
+            cast = null,
+            director = null,
+            genre = movieItem.group,
+            releaseDate = null,
+            duration = null,
+            rating = movieItem.rating
+        )
+    }
+
     suspend fun switchSource(source: IptvSource, forceRefresh: Boolean = false) {
         if (forceRefresh) {
             try {
@@ -1144,3 +1225,17 @@ class IptvRepository(context: Context) {
     fun getAllMovies(): List<IptvItem> = allMoviesList
     fun getAllSeries(): List<IptvItem> = allSeriesList
 }
+
+data class MovieDetailsInfo(
+    val movieId: String,
+    val title: String,
+    val coverUrl: String? = null,
+    val backdropUrl: String? = null,
+    val plot: String? = null,
+    val cast: String? = null,
+    val director: String? = null,
+    val genre: String? = null,
+    val releaseDate: String? = null,
+    val duration: String? = null,
+    val rating: String? = null
+)
