@@ -184,7 +184,6 @@ fun SeriesDetailScreen(
                 .fillMaxSize()
                 .navigationBarsPadding()
         ) {
-            // شريط الرجوع العلوي
             item {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -225,7 +224,6 @@ fun SeriesDetailScreen(
                 }
             }
 
-            // البوستر والمعلومات الأساسية للمسلسل
             item {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
@@ -350,7 +348,6 @@ fun SeriesDetailScreen(
                 }
             }
 
-            // زر تشغيل الحلقة الأولى مباشرة
             if (firstEpisode != null) {
                 item {
                     val playFirstInteraction = remember { MutableInteractionSource() }
@@ -389,7 +386,6 @@ fun SeriesDetailScreen(
                 }
             }
 
-            // بطاقة القصة (قابلة للتركيز والتمرير بالريموت)
             if (!details.plot.isNullOrBlank()) {
                 item {
                     FocusableInfoCard(
@@ -399,18 +395,6 @@ fun SeriesDetailScreen(
                 }
             }
 
-            // بطاقة المخرج وطاقم التمثيل
-            if (!details.director.isNullOrBlank() || !details.cast.isNullOrBlank()) {
-                item {
-                    FocusableCastDirectorCard(
-                        director = details.director,
-                        cast = details.cast,
-                        isAr = isAr
-                    )
-                }
-            }
-
-            // أزرار اختيار المواسم
             if (details.seasons.isNotEmpty()) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -475,7 +459,6 @@ fun SeriesDetailScreen(
                 }
             }
 
-            // قائمة الحلقات
             val episodes = currentSeason?.episodes.orEmpty()
             items(episodes, key = { "${it.seasonNumber}_${it.episodeNumber}_${it.id}" }) { episode ->
                 EpisodeRowCard(
@@ -646,7 +629,6 @@ fun MovieDetailScreen(
                 )
         )
 
-        // استخدام LazyColumn يضمن النزول السلس باللمس وبالريموت حتى آخر سطر في الصفحة
         LazyColumn(
             contentPadding = PaddingValues(
                 start = 20.dp,
@@ -659,7 +641,6 @@ fun MovieDetailScreen(
                 .fillMaxSize()
                 .navigationBarsPadding()
         ) {
-            // شريط الرجوع والمفضلة
             item {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -714,7 +695,6 @@ fun MovieDetailScreen(
                 }
             }
 
-            // البوستر والعنوان والتقييم
             item {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
@@ -828,7 +808,6 @@ fun MovieDetailScreen(
                 }
             }
 
-            // أزرار التشغيل وإعادة البدء
             item {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -915,7 +894,6 @@ fun MovieDetailScreen(
                 }
             }
 
-            // بطاقة القصة قابلة للتركيز حتى تنزل الشاشة بالريموت بسهولة
             if (!plot.isNullOrBlank()) {
                 item {
                     FocusableInfoCard(
@@ -925,7 +903,6 @@ fun MovieDetailScreen(
                 }
             }
 
-            // بطاقة المخرج والممثلين قابلة للتركيز حتى تنزل الشاشة بالريموت لآخر البيانات
             if (!director.isNullOrBlank() || !cast.isNullOrBlank()) {
                 item {
                     FocusableCastDirectorCard(
