@@ -42,6 +42,9 @@ class ExoPlayerManager(
     private val coroutineScope: CoroutineScope
 ) {
 
+    // Callback triggered immediately when a Movie reaches STATE_ENDED
+    var onMovieEnded: ((IptvItem) -> Unit)? = null
+
     // Persistent storage for Movie & TV Series resume positions
     private val positionPrefs: SharedPreferences =
         context.getSharedPreferences("hypnostream_playback_positions", Context.MODE_PRIVATE)
@@ -123,11 +126,15 @@ class ExoPlayerManager(
                         updateTracksState(player.currentTracks)
                     }
                     Player.STATE_ENDED -> {
-                        _uiState.value.currentItem?.let { clearSavedPosition(it) }
+                        val endedItem = _uiState.value.currentItem
+                        endedItem?.let { clearSavedPosition(it) }
                         _uiState.value = _uiState.value.copy(
                             isBuffering = false,
                             isPlaying = false
                         )
+                        if (endedItem != null && endedItem.type == IptvType.MOVIE) {
+                            onMovieEnded?.invoke(endedItem)
+                        }
                     }
                     Player.STATE_IDLE -> {
                         _uiState.value = _uiState.value.copy(
