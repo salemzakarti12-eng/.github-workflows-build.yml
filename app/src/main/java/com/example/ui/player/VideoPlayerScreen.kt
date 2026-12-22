@@ -1508,6 +1508,7 @@ fun VideoPlayerScreen(
                             if (!isLive && effectiveDurationMs > 0L) {
                                 val sliderInteraction = remember { MutableInteractionSource() }
                                 val isSliderFocused by sliderInteraction.collectIsFocusedAsState()
+                                val remainingMs = (effectiveDurationMs - effectiveCurrentPosMs).coerceAtLeast(0L)
 
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1556,7 +1557,7 @@ fun VideoPlayerScreen(
                                             }
                                     )
                                     Text(
-                                        text = formatPlayerTime(effectiveDurationMs),
+                                        text = "-${formatPlayerTime(remainingMs)} / ${formatPlayerTime(effectiveDurationMs)}",
                                         color = Slate300,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium
