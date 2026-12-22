@@ -340,7 +340,10 @@ private fun combineRgbWithAlpha(rgb: Int, alpha: Float): Int {
 }
 
 @OptIn(UnstableApi::class)
-private fun PlayerView.applySubtitleAppearance(config: SubtitleAppearanceConfig) {
+private fun PlayerView.applySubtitleAppearance(
+    config: SubtitleAppearanceConfig,
+    isControlsVisible: Boolean
+) {
     val fgColor = combineRgbWithAlpha(config.textColorRgb, config.textAlpha)
     val bgColor = combineRgbWithAlpha(config.bgColorRgb, config.bgAlpha)
     val edgeType = if (config.bgAlpha < 0.25f) {
@@ -359,13 +362,20 @@ private fun PlayerView.applySubtitleAppearance(config: SubtitleAppearanceConfig)
         typeface
     )
 
+    // رفع الترجمة تلقائياً فوق شريط التحكم عندما يكون ظاهراً حتى لا يغطي الكلام
+    val effectiveBottomPadding = if (isControlsVisible) {
+        maxOf(config.bottomPaddingFraction, 0.24f)
+    } else {
+        config.bottomPaddingFraction
+    }
+
     subtitleView?.apply {
         layoutDirection = View.LAYOUT_DIRECTION_LOCALE
         setApplyEmbeddedStyles(false)
         setApplyEmbeddedFontSizes(false)
         setStyle(captionStyle)
         setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * config.textSizeScale)
-        setBottomPaddingFraction(config.bottomPaddingFraction)
+        setBottomPaddingFraction(effectiveBottomPadding)
     }
 }
 
@@ -546,6 +556,20 @@ fun VideoPlayerScreen(
         }
     }
 
+    // إخفاء سريع للشريط خلال 1.2 ثانية بمجرد استئناف التشغيل بعد الإيقاف المؤقت
+    var wasPaused by remember { mutableStateOf(false) }
+    LaunchedEffect(effectiveIsPlaying) {
+        if (!effectiveIsPlaying) {
+            wasPaused = true
+        } else if (wasPaused) {
+            wasPaused = false
+            delay(1200L)
+            if (effectiveIsPlaying && uiState.isControlsVisible) {
+                playerManager.toggleControlsVisibility()
+            }
+        }
+    }
+
     var showAudioDialog by remember { mutableStateOf(false) }
     var showSubtitleDialog by remember { mutableStateOf(false) }
     var showSubtitleUrlInput by remember { mutableStateOf(false) }
@@ -662,6 +686,15 @@ fun VideoPlayerScreen(
 
                 if (event.type == KeyEventType.KeyDown) {
                     when (event.key) {
+                        Key.Back, Key.Escape -> {
+                            if (uiState.isQuickChannelListOpen) {
+                                playerManager.closeQuickChannelList()
+                                true
+                            } else if (uiState.isControlsVisible && !showAudioDialog && !showSubtitleDialog) {
+                                playerManager.toggleControlsVisibility()
+                                true
+                            } else false
+                        }
                         Key.MediaPlayPause -> {
                             if (useVlcEngine) {
                                 vlcIsPlaying = !vlcIsPlaying
@@ -831,6 +864,11 @@ fun VideoPlayerScreen(
             .testTag("video_player_screen")
     ) {
         if (useVlcEngine && !currentItem?.streamUrl.isNullOrBlank()) {
+            val effectiveVlcBottomPad = if (uiState.isControlsVisible && !isAdjustingSubtitlePosition) {
+                maxOf(subtitleStyleConfig.bottomPaddingFraction, 0.24f)
+            } else {
+                subtitleStyleConfig.bottomPaddingFraction
+            }
             VlcVideoPlayer(
                 streamUrl = currentItem!!.streamUrl,
                 isPlaying = vlcIsPlaying,
@@ -840,7 +878,7 @@ fun VideoPlayerScreen(
                     bgColorRgb = subtitleStyleConfig.bgColorRgb,
                     bgAlpha = subtitleStyleConfig.bgAlpha,
                     textSizeScale = subtitleStyleConfig.textSizeScale,
-                    bottomPaddingFraction = subtitleStyleConfig.bottomPaddingFraction
+                    bottomPaddingFraction = effectiveVlcBottomPad
                 ),
                 aspectRatioMode = uiState.aspectRatioMode,
                 controller = vlcController,
@@ -871,7 +909,10 @@ fun VideoPlayerScreen(
                         isFocusableInTouchMode = false
                         keepScreenOn = true
                         setKeepContentOnPlayerReset(true)
-                        applySubtitleAppearance(subtitleStyleConfig)
+                        applySubtitleAppearance(
+                            config = subtitleStyleConfig,
+                            isControlsVisible = uiState.isControlsVisible && !isAdjustingSubtitlePosition
+                        )
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -884,7 +925,10 @@ fun VideoPlayerScreen(
                     if (playerView.player !== playerManager.player) {
                         playerView.player = playerManager.player
                     }
-                    playerView.applySubtitleAppearance(subtitleStyleConfig)
+                    playerView.applySubtitleAppearance(
+                        config = subtitleStyleConfig,
+                        isControlsVisible = uiState.isControlsVisible && !isAdjustingSubtitlePosition
+                    )
                     playerView.resizeMode = when (uiState.aspectRatioMode) {
                         AspectRatioMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                         AspectRatioMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
