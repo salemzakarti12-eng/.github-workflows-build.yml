@@ -89,6 +89,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val currentLanguage: StateFlow<String> = repository.appLanguage
 
     init {
+        playerManager.onMovieEnded = { endedMovie ->
+            onMoviePlaybackCompleted(endedMovie)
+        }
+
         viewModelScope.launch {
             var lastCheckedError: String? = null
             var lastEndedMovieId: String? = null
