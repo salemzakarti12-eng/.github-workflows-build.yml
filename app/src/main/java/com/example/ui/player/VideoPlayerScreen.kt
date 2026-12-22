@@ -362,7 +362,6 @@ private fun PlayerView.applySubtitleAppearance(
         typeface
     )
 
-    // رفع الترجمة تلقائياً فوق شريط التحكم عندما يكون ظاهراً حتى لا يغطي الكلام
     val effectiveBottomPadding = if (isControlsVisible) {
         maxOf(config.bottomPaddingFraction, 0.24f)
     } else {
@@ -471,6 +470,22 @@ fun VideoPlayerScreen(
     val effectiveCurrentPosMs = if (useVlcEngine) vlcCurrentPosMs else uiState.currentPositionMs
     val effectiveDurationMs = if (useVlcEngine) vlcDurationMs else uiState.durationMs
 
+    // --- حالات التحكم السلس بالسلايدر باللمس والريموت ---
+    var isTouchScrubbing by remember(currentItem?.id) { mutableStateOf(false) }
+    var touchScrubPosMs by remember(currentItem?.id) { mutableLongStateOf(0L) }
+    var isRemoteScrubbing by remember(currentItem?.id) { mutableStateOf(false) }
+    var remoteScrubTriggerKey by remember(currentItem?.id) { mutableIntStateOf(0) }
+
+    LaunchedEffect(remoteScrubTriggerKey) {
+        if (isRemoteScrubbing) {
+            playerManager.showControlsTemporarily()
+            delay(1400L)
+            isRemoteScrubbing = false
+        }
+    }
+
+    val displayPosMs = if (isTouchScrubbing) touchScrubPosMs else effectiveCurrentPosMs
+
     val nextEpisodeItem = remember(currentItem?.id, allChannels) {
         if (currentItem?.type == IptvType.SERIES && allChannels.size > 1) {
             val idx = allChannels.indexOfFirst { it.id == currentItem.id || it.streamUrl == currentItem.streamUrl }
@@ -556,7 +571,6 @@ fun VideoPlayerScreen(
         }
     }
 
-    // إخفاء سريع للشريط خلال 1.2 ثانية بمجرد استئناف التشغيل بعد الإيقاف المؤقت
     var wasPaused by remember { mutableStateOf(false) }
     LaunchedEffect(effectiveIsPlaying) {
         if (!effectiveIsPlaying) {
@@ -564,7 +578,7 @@ fun VideoPlayerScreen(
         } else if (wasPaused) {
             wasPaused = false
             delay(1200L)
-            if (effectiveIsPlaying && uiState.isControlsVisible) {
+            if (effectiveIsPlaying && uiState.isControlsVisible && !isTouchScrubbing && !isRemoteScrubbing) {
                 playerManager.toggleControlsVisibility()
             }
         }
@@ -619,18 +633,19 @@ fun VideoPlayerScreen(
     fun performSeekRelative(deltaMs: Long) {
         if (useVlcEngine) {
             vlcController.seekRelative(deltaMs)
-            vlcCurrentPosMs = (vlcCurrentPosMs + deltaMs).coerceAtLeast(0L)
+            vlcCurrentPosMs = (vlcCurrentPosMs + deltaMs).coerceIn(0L, effectiveDurationMs.coerceAtLeast(1L))
         } else {
             playerManager.seekRelative(deltaMs)
         }
     }
 
     fun performSeekTo(targetMs: Long) {
+        val safeTarget = targetMs.coerceIn(0L, effectiveDurationMs.coerceAtLeast(1L))
         if (useVlcEngine) {
-            vlcController.seekTo(targetMs)
-            vlcCurrentPosMs = targetMs
+            vlcController.seekTo(safeTarget)
+            vlcCurrentPosMs = safeTarget
         } else {
-            playerManager.seekTo(targetMs)
+            playerManager.seekTo(safeTarget)
         }
     }
 
@@ -1508,47 +1523,95 @@ fun VideoPlayerScreen(
                             if (!isLive && effectiveDurationMs > 0L) {
                                 val sliderInteraction = remember { MutableInteractionSource() }
                                 val isSliderFocused by sliderInteraction.collectIsFocusedAsState()
-                                val remainingMs = (effectiveDurationMs - effectiveCurrentPosMs).coerceAtLeast(0L)
+                                val remainingMs = (effectiveDurationMs - displayPosMs).coerceAtLeast(0L)
+
+                                AnimatedVisibility(
+                                    visible = isTouchScrubbing || isRemoteScrubbing || isSliderFocused,
+                                    enter = fadeIn(tween(120)),
+                                    exit = fadeOut(tween(180))
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 4.dp)
+                                    ) {
+                                        Surface(
+                                            color = playerColors.accent,
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text(
+                                                text = if (isAr) {
+                                                    "الانتقال إلى: ${formatPlayerTime(displayPosMs)} (متبقي -${formatPlayerTime(remainingMs)})"
+                                                } else {
+                                                    "Seek: ${formatPlayerTime(displayPosMs)} (-${formatPlayerTime(remainingMs)} left)"
+                                                },
+                                                color = Slate950,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Black,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
 
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = formatPlayerTime(effectiveCurrentPosMs),
-                                        color = PureWhite,
+                                        text = formatPlayerTime(displayPosMs),
+                                        color = if (isTouchScrubbing || isRemoteScrubbing) playerColors.accent else PureWhite,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Slider(
-                                        value = effectiveCurrentPosMs.toFloat().coerceIn(0f, effectiveDurationMs.toFloat().coerceAtLeast(1f)),
-                                        onValueChange = { performSeekTo(it.toLong()) },
+                                        value = displayPosMs.toFloat().coerceIn(0f, effectiveDurationMs.toFloat().coerceAtLeast(1f)),
+                                        onValueChange = { newFloat ->
+                                            isTouchScrubbing = true
+                                            touchScrubPosMs = newFloat.toLong()
+                                            playerManager.showControlsTemporarily()
+                                        },
+                                        onValueChangeFinished = {
+                                            if (isTouchScrubbing) {
+                                                performSeekTo(touchScrubPosMs)
+                                                isTouchScrubbing = false
+                                                playerManager.showControlsTemporarily()
+                                            }
+                                        },
                                         valueRange = 0f..effectiveDurationMs.toFloat().coerceAtLeast(1f),
                                         interactionSource = sliderInteraction,
                                         colors = SliderDefaults.colors(
-                                            thumbColor = if (isSliderFocused) PureWhite else playerColors.accent,
+                                            thumbColor = if (isSliderFocused || isTouchScrubbing) PureWhite else playerColors.accent,
                                             activeTrackColor = playerColors.accent,
                                             inactiveTrackColor = Color(0x55334155)
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
                                             .padding(horizontal = 10.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isSliderFocused) playerColors.accentSoft else Color.Transparent)
                                             .border(
-                                                width = if (isSliderFocused) 2.dp else 0.dp,
+                                                width = if (isSliderFocused) 2.5.dp else 0.dp,
                                                 color = if (isSliderFocused) PureWhite else Color.Transparent,
-                                                shape = RoundedCornerShape(8.dp)
+                                                shape = RoundedCornerShape(10.dp)
                                             )
+                                            .padding(horizontal = 4.dp)
                                             .focusable(interactionSource = sliderInteraction)
                                             .onPreviewKeyEvent { event ->
                                                 if (event.type == KeyEventType.KeyDown) {
-                                                    playerManager.showControlsTemporarily()
+                                                    val stepMs = if (event.nativeKeyEvent.repeatCount > 2) 30_000L else 15_000L
                                                     when (event.key) {
                                                         Key.DirectionLeft -> {
-                                                            performSeekRelative(-15_000L)
+                                                            isRemoteScrubbing = true
+                                                            remoteScrubTriggerKey++
+                                                            performSeekRelative(-stepMs)
                                                             true
                                                         }
                                                         Key.DirectionRight -> {
-                                                            performSeekRelative(15_000L)
+                                                            isRemoteScrubbing = true
+                                                            remoteScrubTriggerKey++
+                                                            performSeekRelative(stepMs)
                                                             true
                                                         }
                                                         else -> false
