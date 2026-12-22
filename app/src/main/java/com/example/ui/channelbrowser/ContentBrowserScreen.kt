@@ -75,6 +75,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -186,8 +187,8 @@ fun ContentBrowserScreen(
     val isTv = LocalIsTelevision.current
     val useSideCategoryPanel = !isTv && (isLandscape || isTablet)
 
-    // للتلفزيون فقط: البدء بصفحة التصنيفات الكاملة ثم الانتقال لصفحة المحتوى الكاملة عند الاختيار
-    var tvShowCategoriesPage by remember(screen) { mutableStateOf(true) }
+    // للتلفزيون فقط: البدء بصفحة التصنيفات الكاملة وحفظ الحالة عند الانتقال والرجوع
+    var tvShowCategoriesPage by rememberSaveable(screen.name) { mutableStateOf(true) }
 
     val sectionColors = remember(screen) { getSectionThemeColors(screen) }
     val typeFavCount = favoriteCount
@@ -261,401 +262,418 @@ fun ContentBrowserScreen(
         )
     )
 
+    val returnToTvCategories: () -> Unit = {
+        if (searchQuery.isNotEmpty()) {
+            onSearchChange("")
+        }
+        tvShowCategoriesPage = true
+    }
+
     if (isTv) {
         BackHandler(enabled = !tvShowCategoriesPage) {
-            if (searchQuery.isNotEmpty()) {
-                onSearchChange("")
-            }
-            tvShowCategoriesPage = true
+            returnToTvCategories()
         }
 
-        if (tvShowCategoriesPage) {
-            val firstCategoryFocus = remember { FocusRequester() }
-            LaunchedEffect(screen) {
-                try {
-                    delay(120L)
-                    firstCategoryFocus.requestFocus()
-                } catch (_: Exception) {}
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(screenBackgroundBrush)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(sectionColors.ambientBgTop, Color.Transparent),
-                            endY = 320f
-                        )
-                    )
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    val backInteraction = remember { MutableInteractionSource() }
-                    val isBackFocused by backInteraction.collectIsFocusedAsState()
-
-                    IconButton(
-                        onClick = onBack,
-                        interactionSource = backInteraction,
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .background(if (isBackFocused) sectionColors.accent else Color(0x99111827))
-                            .border(
-                                width = if (isBackFocused) 2.dp else 1.dp,
-                                color = if (isBackFocused) PureWhite else sectionColors.glowBorder,
-                                shape = CircleShape
-                            )
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = strings.back,
-                            tint = if (isBackFocused) Slate950 else PureWhite
-                        )
-                    }
-
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(sectionColors.accentSoft)
-                            .border(1.dp, sectionColors.glowBorder, RoundedCornerShape(12.dp))
-                    ) {
-                        Icon(
-                            imageVector = when (screen) {
-                                Screen.LIVE_CHANNELS -> Icons.Default.LiveTv
-                                Screen.MOVIES -> Icons.Default.Movie
-                                else -> Icons.Default.VideoLibrary
-                            },
-                            contentDescription = null,
-                            tint = sectionColors.accent,
-                            modifier = Modifier.size(23.dp)
-                        )
-                    }
-
-                    Column {
-                        Text(
-                            text = screenTitle,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Black,
-                            color = PureWhite
-                        )
-                        Text(
-                            text = if (isAr) "اختر التصنيف (${categories.size + 2})" else "Select Category (${categories.size + 2})",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = sectionColors.accent
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = categorySearchQuery,
-                        onValueChange = { categorySearchQuery = it },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                        placeholder = {
-                            Text(
-                                text = strings.searchInCategories,
-                                fontSize = 13.sp,
-                                color = Slate400,
-                                maxLines = 1
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = sectionColors.accent,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        },
-                        trailingIcon = {
-                            if (categorySearchQuery.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { categorySearchQuery = "" },
-                                    modifier = Modifier.size(24.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Clear,
-                                        contentDescription = "Clear",
-                                        tint = Slate400,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = sectionColors.accent,
-                            unfocusedBorderColor = Color(0x26FFFFFF),
-                            focusedContainerColor = Color(0xB30F172A),
-                            unfocusedContainerColor = Color(0x800F172A),
-                            focusedTextColor = PureWhite,
-                            unfocusedTextColor = PureWhite
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    if (screen == Screen.LIVE_CHANNELS) {
-                        MultiViewLaunchButton(
-                            isAr = isAr,
-                            sectionColors = sectionColors,
-                            onClick = onOpenMultiView
-                        )
-                    }
-                }
-
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 240.dp),
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    item(key = "tv_cat_all") {
-                        TvCategoryTileCard(
-                            displayName = strings.all,
-                            count = totalCount,
-                            isSelected = selectedCategory.equals("All", true) || selectedCategory == "الكل",
-                            sectionColors = sectionColors,
-                            focusRequester = firstCategoryFocus,
-                            onClick = {
-                                onCategoryChange("All")
-                                tvShowCategoriesPage = false
-                            }
-                        )
-                    }
-
-                    item(key = "tv_cat_fav") {
-                        TvCategoryTileCard(
-                            displayName = strings.favorites,
-                            count = typeFavCount,
-                            isSelected = selectedCategory.equals("Favorites", true) || selectedCategory == "المفضلة",
-                            sectionColors = sectionColors,
-                            isFavoriteTile = true,
-                            onClick = {
-                                onCategoryChange("Favorites")
-                                tvShowCategoriesPage = false
-                            }
-                        )
-                    }
-
-                    items(filteredCategories, key = { "tv_${it.id}" }) { category ->
-                        val translatedTitle = remember(category.name, currentLanguage) {
-                            CategoryTranslator.translateForLanguage(category.name, currentLanguage)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onPreviewKeyEvent { event ->
+                    if (!tvShowCategoriesPage && (event.key == Key.Back || event.key == Key.Escape)) {
+                        if (event.type == KeyEventType.KeyUp) {
+                            returnToTvCategories()
                         }
-                        TvCategoryTileCard(
-                            displayName = translatedTitle,
-                            count = category.itemCount,
-                            isSelected = selectedCategory == category.name,
-                            sectionColors = sectionColors,
-                            onClick = {
-                                onCategoryChange(category.name)
-                                tvShowCategoriesPage = false
-                            }
-                        )
+                        true
+                    } else {
+                        false
                     }
                 }
-            }
-        } else {
-            val activeCategoryTitle = remember(selectedCategory, currentLanguage) {
-                when {
-                    selectedCategory.equals("All", true) || selectedCategory == "الكل" -> strings.all
-                    selectedCategory.equals("Favorites", true) || selectedCategory == "المفضلة" -> strings.favorites
-                    else -> CategoryTranslator.translateForLanguage(selectedCategory, currentLanguage)
+        ) {
+            if (tvShowCategoriesPage) {
+                val firstCategoryFocus = remember { FocusRequester() }
+                LaunchedEffect(screen, tvShowCategoriesPage) {
+                    try {
+                        delay(120L)
+                        firstCategoryFocus.requestFocus()
+                    } catch (_: Exception) {}
                 }
-            }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(screenBackgroundBrush)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(sectionColors.ambientBgTop, Color.Transparent),
-                            endY = 320f
-                        )
-                    )
-            ) {
-                Row(
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        .fillMaxSize()
+                        .background(screenBackgroundBrush)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(sectionColors.ambientBgTop, Color.Transparent),
+                                endY = 320f
+                            )
+                        )
                 ) {
-                    val backToCatsInteraction = remember { MutableInteractionSource() }
-                    val isBackToCatsFocused by backToCatsInteraction.collectIsFocusedAsState()
-
-                    Surface(
-                        color = if (isBackToCatsFocused) sectionColors.accent else Color(0x99111827),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(
-                            width = if (isBackToCatsFocused) 2.dp else 1.dp,
-                            color = if (isBackToCatsFocused) PureWhite else sectionColors.glowBorder
-                        ),
+                    Row(
                         modifier = Modifier
-                            .focusable(interactionSource = backToCatsInteraction)
-                            .onPreviewKeyEvent { event ->
-                                if (event.type == KeyEventType.KeyUp &&
-                                    (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)
-                                ) {
-                                    if (searchQuery.isNotEmpty()) onSearchChange("")
-                                    tvShowCategoriesPage = true
-                                    true
-                                } else false
-                            }
-                            .clickable(interactionSource = backToCatsInteraction, indication = null) {
-                                if (searchQuery.isNotEmpty()) onSearchChange("")
-                                tvShowCategoriesPage = true
-                            }
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        val backInteraction = remember { MutableInteractionSource() }
+                        val isBackFocused by backInteraction.collectIsFocusedAsState()
+
+                        IconButton(
+                            onClick = onBack,
+                            interactionSource = backInteraction,
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(if (isBackFocused) sectionColors.accent else Color(0x99111827))
+                                .border(
+                                    width = if (isBackFocused) 2.dp else 1.dp,
+                                    color = if (isBackFocused) PureWhite else sectionColors.glowBorder,
+                                    shape = CircleShape
+                                )
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = strings.back,
-                                tint = if (isBackToCatsFocused) Slate950 else PureWhite,
-                                modifier = Modifier.size(18.dp)
+                                tint = if (isBackFocused) Slate950 else PureWhite
+                            )
+                        }
+
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(sectionColors.accentSoft)
+                                .border(1.dp, sectionColors.glowBorder, RoundedCornerShape(12.dp))
+                        ) {
+                            Icon(
+                                imageVector = when (screen) {
+                                    Screen.LIVE_CHANNELS -> Icons.Default.LiveTv
+                                    Screen.MOVIES -> Icons.Default.Movie
+                                    else -> Icons.Default.VideoLibrary
+                                },
+                                contentDescription = null,
+                                tint = sectionColors.accent,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+
+                        Column {
+                            Text(
+                                text = screenTitle,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Black,
+                                color = PureWhite
                             )
                             Text(
-                                text = if (isAr) "التصنيفات" else "Categories",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isBackToCatsFocused) Slate950 else PureWhite
+                                text = if (isAr) "اختر التصنيف (${categories.size + 2})" else "Select Category (${categories.size + 2})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = sectionColors.accent
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = categorySearchQuery,
+                            onValueChange = { categorySearchQuery = it },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                            placeholder = {
+                                Text(
+                                    text = strings.searchInCategories,
+                                    fontSize = 13.sp,
+                                    color = Slate400,
+                                    maxLines = 1
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
+                                    tint = sectionColors.accent,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            },
+                            trailingIcon = {
+                                if (categorySearchQuery.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { categorySearchQuery = "" },
+                                        modifier = Modifier.size(24.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Clear,
+                                            contentDescription = "Clear",
+                                            tint = Slate400,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = sectionColors.accent,
+                                unfocusedBorderColor = Color(0x26FFFFFF),
+                                focusedContainerColor = Color(0xB30F172A),
+                                unfocusedContainerColor = Color(0x800F172A),
+                                focusedTextColor = PureWhite,
+                                unfocusedTextColor = PureWhite
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        if (screen == Screen.LIVE_CHANNELS) {
+                            MultiViewLaunchButton(
+                                isAr = isAr,
+                                sectionColors = sectionColors,
+                                onClick = onOpenMultiView
                             )
                         }
                     }
 
-                    Column {
-                        Text(
-                            text = activeCategoryTitle,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Black,
-                            color = PureWhite,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "$screenTitle • ${items.size}",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = sectionColors.accent
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchChange,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                recordSearchTerm(searchQuery)
-                                focusManager.clearFocus()
-                            }
-                        ),
-                        placeholder = {
-                            Text(
-                                text = searchPlaceholder,
-                                fontSize = 13.sp,
-                                color = Slate400,
-                                maxLines = 1
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = sectionColors.accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { onSearchChange("") },
-                                    modifier = Modifier.size(24.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Clear,
-                                        contentDescription = "Clear",
-                                        tint = Slate400,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 240.dp),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        item(key = "tv_cat_all") {
+                            TvCategoryTileCard(
+                                displayName = strings.all,
+                                count = totalCount,
+                                isSelected = selectedCategory.equals("All", true) || selectedCategory == "الكل",
+                                sectionColors = sectionColors,
+                                focusRequester = firstCategoryFocus,
+                                onClick = {
+                                    onCategoryChange("All")
+                                    tvShowCategoriesPage = false
                                 }
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = sectionColors.accent,
-                            unfocusedBorderColor = Color(0x26FFFFFF),
-                            focusedContainerColor = Color(0xB30F172A),
-                            unfocusedContainerColor = Color(0x800F172A),
-                            focusedTextColor = PureWhite,
-                            unfocusedTextColor = PureWhite
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
+                            )
+                        }
 
-                    if (screen == Screen.LIVE_CHANNELS) {
-                        MultiViewLaunchButton(
-                            isAr = isAr,
-                            sectionColors = sectionColors,
-                            onClick = onOpenMultiView
-                        )
+                        item(key = "tv_cat_fav") {
+                            TvCategoryTileCard(
+                                displayName = strings.favorites,
+                                count = typeFavCount,
+                                isSelected = selectedCategory.equals("Favorites", true) || selectedCategory == "المفضلة",
+                                sectionColors = sectionColors,
+                                isFavoriteTile = true,
+                                onClick = {
+                                    onCategoryChange("Favorites")
+                                    tvShowCategoriesPage = false
+                                }
+                            )
+                        }
+
+                        items(filteredCategories, key = { "tv_${it.id}" }) { category ->
+                            val translatedTitle = remember(category.name, currentLanguage) {
+                                CategoryTranslator.translateForLanguage(category.name, currentLanguage)
+                            }
+                            TvCategoryTileCard(
+                                displayName = translatedTitle,
+                                count = category.itemCount,
+                                isSelected = selectedCategory == category.name,
+                                sectionColors = sectionColors,
+                                onClick = {
+                                    onCategoryChange(category.name)
+                                    tvShowCategoriesPage = false
+                                }
+                            )
+                        }
+                    }
+                }
+            } else {
+                val activeCategoryTitle = remember(selectedCategory, currentLanguage) {
+                    when {
+                        selectedCategory.equals("All", true) || selectedCategory == "الكل" -> strings.all
+                        selectedCategory.equals("Favorites", true) || selectedCategory == "المفضلة" -> strings.favorites
+                        else -> CategoryTranslator.translateForLanguage(selectedCategory, currentLanguage)
                     }
                 }
 
-                if (searchQuery.isEmpty() && recentSearches.isNotEmpty()) {
-                    RecentSearchesRow(
-                        recentSearches = recentSearches,
-                        isAr = isAr,
-                        sectionColors = sectionColors,
-                        onSelectSearch = { term ->
-                            onSearchChange(term)
-                            recordSearchTerm(term)
-                        },
-                        onClearAll = clearRecentSearches
-                    )
-                }
-
-                LazyVerticalGrid(
-                    state = gridState,
-                    columns = GridCells.Adaptive(minSize = if (isVodPoster) 155.dp else 200.dp),
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxSize()
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(screenBackgroundBrush)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(sectionColors.ambientBgTop, Color.Transparent),
+                                endY = 320f
+                            )
+                        )
                 ) {
-                    itemsIndexed(items, key = { idx, item -> "${item.id}_$idx" }) { _, item ->
-                        ContentGridCard(
-                            item = item,
-                            isVodPoster = isVodPoster,
-                            isAr = isAr,
-                            sectionColors = sectionColors,
-                            onClick = {
-                                if (searchQuery.isNotBlank()) {
-                                    recordSearchTerm(searchQuery)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val backToCatsInteraction = remember { MutableInteractionSource() }
+                        val isBackToCatsFocused by backToCatsInteraction.collectIsFocusedAsState()
+
+                        Surface(
+                            color = if (isBackToCatsFocused) sectionColors.accent else Color(0x99111827),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                width = if (isBackToCatsFocused) 2.dp else 1.dp,
+                                color = if (isBackToCatsFocused) PureWhite else sectionColors.glowBorder
+                            ),
+                            modifier = Modifier
+                                .focusable(interactionSource = backToCatsInteraction)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyUp &&
+                                        (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)
+                                    ) {
+                                        returnToTvCategories()
+                                        true
+                                    } else false
                                 }
-                                if (item.type == IptvType.SERIES) {
-                                    onOpenSeries(item)
-                                } else {
-                                    onPlayItem(item)
+                                .clickable(interactionSource = backToCatsInteraction, indication = null) {
+                                    returnToTvCategories()
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = strings.back,
+                                    tint = if (isBackToCatsFocused) Slate950 else PureWhite,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = if (isAr) "التصنيفات" else "Categories",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isBackToCatsFocused) Slate950 else PureWhite
+                                )
+                            }
+                        }
+
+                        Column {
+                            Text(
+                                text = activeCategoryTitle,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Black,
+                                color = PureWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "$screenTitle • ${items.size}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = sectionColors.accent
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchChange,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    recordSearchTerm(searchQuery)
+                                    focusManager.clearFocus()
+                                }
+                            ),
+                            placeholder = {
+                                Text(
+                                    text = searchPlaceholder,
+                                    fontSize = 13.sp,
+                                    color = Slate400,
+                                    maxLines = 1
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
+                                    tint = sectionColors.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { onSearchChange("") },
+                                        modifier = Modifier.size(24.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Clear,
+                                            contentDescription = "Clear",
+                                            tint = Slate400,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             },
-                            onToggleFavorite = { onToggleFavorite(item) }
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = sectionColors.accent,
+                                unfocusedBorderColor = Color(0x26FFFFFF),
+                                focusedContainerColor = Color(0xB30F172A),
+                                unfocusedContainerColor = Color(0x800F172A),
+                                focusedTextColor = PureWhite,
+                                unfocusedTextColor = PureWhite
+                            ),
+                            modifier = Modifier.weight(1f)
                         )
+
+                        if (screen == Screen.LIVE_CHANNELS) {
+                            MultiViewLaunchButton(
+                                isAr = isAr,
+                                sectionColors = sectionColors,
+                                onClick = onOpenMultiView
+                            )
+                        }
+                    }
+
+                    if (searchQuery.isEmpty() && recentSearches.isNotEmpty()) {
+                        RecentSearchesRow(
+                            recentSearches = recentSearches,
+                            isAr = isAr,
+                            sectionColors = sectionColors,
+                            onSelectSearch = { term ->
+                                onSearchChange(term)
+                                recordSearchTerm(term)
+                            },
+                            onClearAll = clearRecentSearches
+                        )
+                    }
+
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Adaptive(minSize = if (isVodPoster) 155.dp else 200.dp),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        itemsIndexed(items, key = { idx, item -> "${item.id}_$idx" }) { _, item ->
+                            ContentGridCard(
+                                item = item,
+                                isVodPoster = isVodPoster,
+                                isAr = isAr,
+                                sectionColors = sectionColors,
+                                onClick = {
+                                    if (searchQuery.isNotBlank()) {
+                                        recordSearchTerm(searchQuery)
+                                    }
+                                    if (item.type == IptvType.SERIES) {
+                                        onOpenSeries(item)
+                                    } else {
+                                        onPlayItem(item)
+                                    }
+                                },
+                                onToggleFavorite = { onToggleFavorite(item) }
+                            )
+                        }
                     }
                 }
             }
