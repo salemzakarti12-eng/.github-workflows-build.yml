@@ -91,6 +91,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             var lastCheckedError: String? = null
+            var lastEndedMovieId: String? = null
             playerUiState.collect { state ->
                 val err = state.errorMessage
                 if (err != null && err != lastCheckedError) {
@@ -99,8 +100,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else if (err == null) {
                     lastCheckedError = null
                 }
+
+                val current = state.currentItem
+                if (current == null || state.isPlaying) {
+                    lastEndedMovieId = null
+                } else if (
+                    current.type == IptvType.MOVIE &&
+                    err == null &&
+                    !state.isBuffering &&
+                    state.durationMs > 10_000L &&
+                    state.currentPositionMs >= (state.durationMs - 1_200L) &&
+                    lastEndedMovieId != current.id
+                ) {
+                    lastEndedMovieId = current.id
+                    onMoviePlaybackCompleted(current)
+                }
             }
         }
+    }
+
+    fun onMoviePlaybackCompleted(movie: IptvItem) {
+        val movieItem = movie.copy(type = IptvType.MOVIE)
+        _selectedMovie.value = movieItem
+        playerManager.stop()
+        _connectionWarningMessage.value = null
+        if (_currentScreen.value == Screen.PLAYER) {
+            _screenHistory.removeLastOrNull()
+        }
+        _currentScreen.value = Screen.MOVIE_DETAIL
     }
 
     fun dismissConnectionWarning() {
