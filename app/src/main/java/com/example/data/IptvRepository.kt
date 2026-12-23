@@ -36,6 +36,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -324,26 +325,48 @@ class IptvRepository(context: Context) {
             )
     }
 
+    private fun buildSmartEpisodeKey(item: IptvItem): String? {
+        if (item.type != IptvType.SERIES) return null
+        val baseTitle = (item.seriesTitle ?: item.name)
+            .substringBefore(" - S")
+            .substringBefore(" S0")
+            .substringBefore(" S1")
+            .substringBefore(" S2")
+            .substringBefore(" - ")
+            .trim()
+            .lowercase(Locale.US)
+        val s = item.seasonNumber ?: return null
+        val e = item.episodeNumber ?: return null
+        if (baseTitle.isBlank()) return null
+        return "SMART_EP::$baseTitle::S${s}E${e}"
+    }
+
     fun savePlaybackProgress(item: IptvItem, positionMs: Long, durationMs: Long) {
         if (item.type == IptvType.LIVE_TV || durationMs <= 10_000L) return
 
         val key = "${item.type.name}::${item.id}"
+        val smartKey = buildSmartEpisodeKey(item)
 
         if (positionMs >= (durationMs * 0.95).toLong()) {
             watchProgressCache.remove(key)
+            if (smartKey != null) watchProgressCache.remove(smartKey)
         } else if (positionMs > 5_000L) {
-            watchProgressCache[key] = CloudResumeEntry(
+            val entry = CloudResumeEntry(
                 itemId = item.id,
                 title = item.name,
                 positionMs = positionMs,
                 durationMs = durationMs,
                 updatedAt = System.currentTimeMillis()
             )
+            watchProgressCache[key] = entry
+            if (smartKey != null) {
+                watchProgressCache[smartKey] = entry
+            }
         } else {
             return
         }
 
-        if (watchProgressCache.size > 150) {
+        if (watchProgressCache.size > 200) {
             var oldestKey: String? = null
             var oldestTime = Long.MAX_VALUE
             for ((entryKey, entryVal) in watchProgressCache) {
@@ -361,7 +384,12 @@ class IptvRepository(context: Context) {
 
     fun getPlaybackProgress(item: IptvItem): CloudResumeEntry? {
         val key = "${item.type.name}::${item.id}"
-        return watchProgressCache[key]
+        watchProgressCache[key]?.let { return it }
+        val smartKey = buildSmartEpisodeKey(item)
+        if (smartKey != null) {
+            return watchProgressCache[smartKey]
+        }
+        return null
     }
 
     private fun loadPersistedWatchProgress() {
@@ -782,12 +810,12 @@ class IptvRepository(context: Context) {
         toggleFavorite(item.id, item.type)
     }
 
-    fun recordRecentlyWatched(item: IptvItem) {
+    fun recordRecentlyWatched(item: IptvItem, parentSeries: IptvItem? = null) {
         if (item.type == IptvType.LIVE_TV) return
         val current = _recentlyWatched.value.toMutableList()
 
         if (item.type == IptvType.SERIES) {
-            val baseSeriesTitle = (item.seriesTitle ?: item.name)
+            val baseSeriesTitle = (parentSeries?.name ?: item.seriesTitle ?: item.name)
                 .substringBefore(" - S")
                 .substringBefore(" S0")
                 .substringBefore(" S1")
@@ -795,29 +823,48 @@ class IptvRepository(context: Context) {
                 .substringBefore(" - ")
                 .trim()
 
-            val catalogSeries = allSeriesList.firstOrNull {
-                it.name.equals(baseSeriesTitle, ignoreCase = true) ||
-                (!it.seriesTitle.isNullOrBlank() && it.seriesTitle.equals(baseSeriesTitle, ignoreCase = true))
-            }
+            // المطابقة الدقيقة للنسخة الفعلية التي اختارها المستخدم (وليس أول نسخة عشوائية في الفهرس)
+            val exactCatalogSeries = parentSeries
+                ?: allSeriesList.firstOrNull { it.id == item.id }
+                ?: allSeriesList.firstOrNull {
+                    (it.name.equals(baseSeriesTitle, ignoreCase = true) ||
+                     (!it.seriesTitle.isNullOrBlank() && it.seriesTitle.equals(baseSeriesTitle, ignoreCase = true))) &&
+                    it.group.equals(item.group, ignoreCase = true)
+                }
+                ?: allSeriesList.firstOrNull {
+                    it.name.equals(baseSeriesTitle, ignoreCase = true) ||
+                    (!it.seriesTitle.isNullOrBlank() && it.seriesTitle.equals(baseSeriesTitle, ignoreCase = true))
+                }
 
+            val resolvedSeriesId = exactCatalogSeries?.id ?: item.id
+            val resolvedGroup = exactCatalogSeries?.group?.takeIf {
+                it.isNotBlank() && !it.startsWith("Season", true) && !it.startsWith("الموسم")
+            } ?: item.group.takeIf {
+                it.isNotBlank() && !it.startsWith("Season", true) && !it.startsWith("الموسم")
+            } ?: if (isAr) "مسلسل" else "TV Series"
+
+            // نحذف فقط السجل القديم لنفس معرّف المسلسل (resolvedSeriesId) حتى لا يتداخل مع النسخ الأخرى
             current.removeAll { existing ->
                 existing.type == IptvType.SERIES && (
-                    existing.id == item.id ||
-                    (catalogSeries != null && existing.id == catalogSeries.id) ||
-                    (!existing.seriesTitle.isNullOrBlank() && existing.seriesTitle.equals(baseSeriesTitle, ignoreCase = true)) ||
-                    existing.name.startsWith(baseSeriesTitle, ignoreCase = true)
+                    existing.id == resolvedSeriesId ||
+                    existing.id == item.id
                 )
             }
 
-            val seriesCardItem = (catalogSeries ?: item).copy(
-                name = catalogSeries?.name ?: baseSeriesTitle,
-                seriesTitle = catalogSeries?.seriesTitle ?: baseSeriesTitle,
-                logoUrl = catalogSeries?.logoUrl?.takeIf { it.isNotBlank() } ?: item.logoUrl,
-                seasonNumber = null,
-                episodeNumber = null,
+            val episodeTag = if (item.seasonNumber != null && item.episodeNumber != null) {
+                if (isAr) " • م${item.seasonNumber} ح${item.episodeNumber}" else " • S${item.seasonNumber}E${item.episodeNumber}"
+            } else ""
+
+            val seriesCardItem = (exactCatalogSeries ?: item).copy(
+                id = resolvedSeriesId,
+                name = exactCatalogSeries?.name ?: baseSeriesTitle,
+                seriesTitle = exactCatalogSeries?.seriesTitle ?: baseSeriesTitle,
+                logoUrl = exactCatalogSeries?.logoUrl?.takeIf { it.isNotBlank() } ?: item.logoUrl,
+                streamUrl = item.streamUrl,
+                seasonNumber = item.seasonNumber,
+                episodeNumber = item.episodeNumber,
                 type = IptvType.SERIES,
-                group = catalogSeries?.group?.takeIf { it.isNotBlank() && !it.startsWith("Season", true) && !it.startsWith("الموسم") }
-                    ?: if (isAr) "مسلسل" else "TV Series"
+                group = "$resolvedGroup$episodeTag"
             )
             current.add(0, seriesCardItem)
         } else {
