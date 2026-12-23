@@ -117,7 +117,7 @@ class IptvRepository(context: Context) {
     private val _recentlyWatched = MutableStateFlow<List<IptvItem>>(emptyList())
     val recentlyWatched: StateFlow<List<IptvItem>> = _recentlyWatched.asStateFlow()
 
-    private val _watchProgressMap = MutableStateFlow>(emptyMap())
+    private val _watchProgressMap = MutableStateFlow(emptyMap<String, PlaybackProgressInfo>())
     val watchProgressMap: StateFlow> = _watchProgressMap.asStateFlow()
 
     private val _isLoading = MutableStateFlow<Boolean>(false)
@@ -202,7 +202,6 @@ class IptvRepository(context: Context) {
 
         val docRef = db.collection("hypnostream_users").document(newAccountId)
 
-        // استماع لحظي للتغييرات القادمة من الأجهزة الأخرى
         cloudSyncListener = docRef.addSnapshotListener { snapshot, error ->
             if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
             if (snapshot.metadata.hasPendingWrites()) return@addSnapshotListener
@@ -211,7 +210,6 @@ class IptvRepository(context: Context) {
                 try {
                     isApplyingCloudUpdate = true
 
-                    // 1. مزامنة المفضلة
                     @Suppress("UNCHECKED_CAST")
                     val cloudFavsList = snapshot.get("favorites") as? List<String>
                     if (cloudFavsList != null) {
@@ -223,7 +221,6 @@ class IptvRepository(context: Context) {
                         }
                     }
 
-                    // 2. مزامنة سجل المشاهدة (Continue Watching / History)
                     val cloudHistoryJson = snapshot.getString("watchHistoryJson")
                     if (!cloudHistoryJson.isNullOrBlank()) {
                         val parsedHistory = parseHistoryJson(cloudHistoryJson)
@@ -233,12 +230,11 @@ class IptvRepository(context: Context) {
                         }
                     }
 
-                    // 3. مزامنة نقاط التوقف (الوقت الدقيق لكل فيلم/حلقة)
                     val cloudProgressJson = snapshot.getString("playbackProgressJson")
                     if (!cloudProgressJson.isNullOrBlank()) {
-                        val cloudMap = parseProgressJson(cloudProgressJson)
+                        val cloudMap: Map<String, PlaybackProgressInfo> = parseProgressJson(cloudProgressJson)
                         if (cloudMap.isNotEmpty()) {
-                            val merged = _watchProgressMap.value.toMutableMap()
+                            val merged: MutableMap<String, PlaybackProgressInfo> = _watchProgressMap.value.toMutableMap()
                             var changed = false
                             for ((k, cloudInfo) in cloudMap) {
                                 val localInfo = merged[k]
@@ -260,7 +256,6 @@ class IptvRepository(context: Context) {
             }
         }
 
-        // رفع البيانات المحلية الحالية إن لم تكن موجودة في السحابة بعد
         docRef.get().addOnSuccessListener { doc ->
             if (!doc.exists()) {
                 pushFullStateToCloud()
@@ -336,9 +331,8 @@ class IptvRepository(context: Context) {
         if (item.type == IptvType.LIVE_TV || durationMs <= 10_000L) return
 
         val key = "${item.type.name}::${item.id}"
-        val current = _watchProgressMap.value.toMutableMap()
+        val current: MutableMap<String, PlaybackProgressInfo> = _watchProgressMap.value.toMutableMap()
 
-        // إذا اكتمل 95% من الفيلم/الحلقة نعتبره منتهياً ونحذف نقطة التوقف
         if (positionMs >= (durationMs * 0.95).toLong()) {
             current.remove(key)
         } else if (positionMs > 5_000L) {
@@ -353,9 +347,15 @@ class IptvRepository(context: Context) {
             return
         }
 
-        // الاحتفاظ بآخر 150 عنصر فقط لتقليل حجم البيانات
         if (current.size > 150) {
-            val oldestKey = current.entries.minByOrNull { it.value.updatedAt }?.key
+            var oldestKey: String? = null
+            var oldestTime = Long.MAX_VALUE
+            for ((entryKey, entryVal) in current) {
+                if (entryVal.updatedAt < oldestTime) {
+                    oldestTime = entryVal.updatedAt
+                    oldestKey = entryKey
+                }
+            }
             if (oldestKey != null) current.remove(oldestKey)
         }
 
