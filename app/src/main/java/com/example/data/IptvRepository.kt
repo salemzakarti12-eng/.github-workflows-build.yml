@@ -42,7 +42,7 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
-data class PlaybackProgressInfo(
+data class CloudResumeEntry(
     val itemId: String,
     val title: String,
     val positionMs: Long,
@@ -117,8 +117,7 @@ class IptvRepository(context: Context) {
     private val _recentlyWatched = MutableStateFlow<List<IptvItem>>(emptyList())
     val recentlyWatched: StateFlow<List<IptvItem>> = _recentlyWatched.asStateFlow()
 
-    private val _watchProgressMap = MutableStateFlow(emptyMap<String, PlaybackProgressInfo>())
-    val watchProgressMap: StateFlow> = _watchProgressMap.asStateFlow()
+    private val watchProgressCache = ConcurrentHashMap<String, CloudResumeEntry>()
 
     private val _isLoading = MutableStateFlow<Boolean>(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
@@ -232,20 +231,18 @@ class IptvRepository(context: Context) {
 
                     val cloudProgressJson = snapshot.getString("playbackProgressJson")
                     if (!cloudProgressJson.isNullOrBlank()) {
-                        val cloudMap: Map<String, PlaybackProgressInfo> = parseProgressJson(cloudProgressJson)
+                        val cloudMap = parseProgressJson(cloudProgressJson)
                         if (cloudMap.isNotEmpty()) {
-                            val merged: MutableMap<String, PlaybackProgressInfo> = _watchProgressMap.value.toMutableMap()
                             var changed = false
                             for ((k, cloudInfo) in cloudMap) {
-                                val localInfo = merged[k]
+                                val localInfo = watchProgressCache[k]
                                 if (localInfo == null || cloudInfo.updatedAt > localInfo.updatedAt) {
-                                    merged[k] = cloudInfo
+                                    watchProgressCache[k] = cloudInfo
                                     changed = true
                                 }
                             }
                             if (changed) {
-                                _watchProgressMap.value = merged
-                                persistWatchProgressLocal(merged)
+                                persistWatchProgressLocal()
                             }
                         }
                     }
@@ -271,7 +268,7 @@ class IptvRepository(context: Context) {
         val payload = hashMapOf<String, Any>(
             "favorites" to _favorites.value.toList(),
             "watchHistoryJson" to serializeHistoryToJson(_recentlyWatched.value),
-            "playbackProgressJson" to serializeProgressToJson(_watchProgressMap.value),
+            "playbackProgressJson" to serializeProgressToJson(),
             "updatedAt" to System.currentTimeMillis()
         )
         db.collection("hypnostream_users")
@@ -311,7 +308,7 @@ class IptvRepository(context: Context) {
             )
     }
 
-    private fun pushProgressToCloud(progressMap: Map<String, PlaybackProgressInfo>) {
+    private fun pushProgressToCloud() {
         if (isApplyingCloudUpdate) return
         val db = firestore ?: return
         val accountId = activeCloudAccountId ?: return
@@ -320,7 +317,7 @@ class IptvRepository(context: Context) {
             .document(accountId)
             .set(
                 mapOf(
-                    "playbackProgressJson" to serializeProgressToJson(progressMap),
+                    "playbackProgressJson" to serializeProgressToJson(),
                     "updatedAt" to System.currentTimeMillis()
                 ),
                 SetOptions.merge()
@@ -331,12 +328,11 @@ class IptvRepository(context: Context) {
         if (item.type == IptvType.LIVE_TV || durationMs <= 10_000L) return
 
         val key = "${item.type.name}::${item.id}"
-        val current: MutableMap<String, PlaybackProgressInfo> = _watchProgressMap.value.toMutableMap()
 
         if (positionMs >= (durationMs * 0.95).toLong()) {
-            current.remove(key)
+            watchProgressCache.remove(key)
         } else if (positionMs > 5_000L) {
-            current[key] = PlaybackProgressInfo(
+            watchProgressCache[key] = CloudResumeEntry(
                 itemId = item.id,
                 title = item.name,
                 positionMs = positionMs,
@@ -347,40 +343,40 @@ class IptvRepository(context: Context) {
             return
         }
 
-        if (current.size > 150) {
+        if (watchProgressCache.size > 150) {
             var oldestKey: String? = null
             var oldestTime = Long.MAX_VALUE
-            for ((entryKey, entryVal) in current) {
+            for ((entryKey, entryVal) in watchProgressCache) {
                 if (entryVal.updatedAt < oldestTime) {
                     oldestTime = entryVal.updatedAt
                     oldestKey = entryKey
                 }
             }
-            if (oldestKey != null) current.remove(oldestKey)
+            if (oldestKey != null) watchProgressCache.remove(oldestKey)
         }
 
-        _watchProgressMap.value = current
-        persistWatchProgressLocal(current)
-        pushProgressToCloud(current)
+        persistWatchProgressLocal()
+        pushProgressToCloud()
     }
 
-    fun getPlaybackProgress(item: IptvItem): PlaybackProgressInfo? {
+    fun getPlaybackProgress(item: IptvItem): CloudResumeEntry? {
         val key = "${item.type.name}::${item.id}"
-        return _watchProgressMap.value[key]
+        return watchProgressCache[key]
     }
 
     private fun loadPersistedWatchProgress() {
         val raw = prefs.getString("watch_progress_map", null) ?: return
-        _watchProgressMap.value = parseProgressJson(raw)
+        watchProgressCache.clear()
+        watchProgressCache.putAll(parseProgressJson(raw))
     }
 
-    private fun persistWatchProgressLocal(map: Map<String, PlaybackProgressInfo>) {
-        prefs.edit().putString("watch_progress_map", serializeProgressToJson(map)).apply()
+    private fun persistWatchProgressLocal() {
+        prefs.edit().putString("watch_progress_map", serializeProgressToJson()).apply()
     }
 
-    private fun serializeProgressToJson(map: Map<String, PlaybackProgressInfo>): String {
+    private fun serializeProgressToJson(): String {
         val root = JSONObject()
-        for ((key, info) in map) {
+        for ((key, info) in watchProgressCache) {
             root.put(
                 key,
                 JSONObject().apply {
@@ -395,15 +391,15 @@ class IptvRepository(context: Context) {
         return root.toString()
     }
 
-    private fun parseProgressJson(jsonStr: String): Map<String, PlaybackProgressInfo> {
+    private fun parseProgressJson(jsonStr: String): Map<String, CloudResumeEntry> {
         return try {
             val root = JSONObject(jsonStr)
-            val result = mutableMapOf<String, PlaybackProgressInfo>()
+            val result = mutableMapOf<String, CloudResumeEntry>()
             val keys = root.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
                 val obj = root.optJSONObject(key) ?: continue
-                result[key] = PlaybackProgressInfo(
+                result[key] = CloudResumeEntry(
                     itemId = obj.optString("itemId", key),
                     title = obj.optString("title", ""),
                     positionMs = obj.optLong("positionMs", 0L),
