@@ -93,6 +93,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             onMoviePlaybackCompleted(endedMovie)
         }
 
+        // ربط حفظ واسترجاع نقاط التوقف مع Firebase Cloud Firestore عبر المستودع
+        playerManager.onProgressSyncToCloud = { item, positionMs, durationMs ->
+            repository.savePlaybackProgress(item, positionMs, durationMs)
+        }
+        playerManager.onQueryCloudProgress = { item ->
+            repository.getPlaybackProgress(item)?.positionMs
+        }
+
         viewModelScope.launch {
             var lastCheckedError: String? = null
             var lastEndedMovieId: String? = null
