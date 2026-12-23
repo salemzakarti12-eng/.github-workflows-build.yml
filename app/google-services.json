@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1010050059070",
+    "project_id": "hypnostream-2be40",
+    "storage_bucket": "hypnostream-2be40.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1010050059070:android:91521fc9df10cf1e3a3a6f",
+        "android_client_info": {
+          "package_name": "com.aistudio.hypnostream.vxptkq"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyARJjeSyg29lIX0zblOhQNFoIBwRQoGESc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
