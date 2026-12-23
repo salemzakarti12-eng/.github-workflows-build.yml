@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
@@ -62,6 +64,7 @@ import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +73,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -77,9 +83,12 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -402,50 +411,30 @@ fun SourcesScreen(
                                     text = strings.addM3uSubtitle,
                                     fontSize = 12.sp,
                                     color = Slate400,
-                                    modifier = Modifier.padding(top = 2.dp, bottom = 10.dp)
+                                    modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
                                 )
                             }
 
                             item {
-                                OutlinedTextField(
+                                TvSafeTextField(
                                     value = m3uSourceName,
                                     onValueChange = { m3uSourceName = it },
-                                    label = { Text(strings.playlistName) },
-                                    placeholder = { Text("My IPTV Playlist") },
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("input_m3u_name"),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = PureWhite,
-                                        unfocusedTextColor = PureWhite,
-                                        focusedBorderColor = AccentCyan,
-                                        unfocusedBorderColor = Slate700,
-                                        focusedContainerColor = Slate900,
-                                        unfocusedContainerColor = Slate900
-                                    )
+                                    label = strings.playlistName,
+                                    placeholder = "My IPTV Playlist",
+                                    isAr = isAr,
+                                    testTag = "input_m3u_name"
                                 )
                             }
 
                             item {
-                                OutlinedTextField(
+                                TvSafeTextField(
                                     value = m3uUrl,
                                     onValueChange = { m3uUrl = it },
-                                    label = { Text(strings.m3uUrlLabel) },
-                                    leadingIcon = { Icon(Icons.Default.Link, null, tint = AccentCyan) },
-                                    placeholder = { Text(strings.m3uUrlPlaceholder) },
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("input_m3u_url"),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = PureWhite,
-                                        unfocusedTextColor = PureWhite,
-                                        focusedBorderColor = AccentCyan,
-                                        unfocusedBorderColor = Slate700,
-                                        focusedContainerColor = Slate900,
-                                        unfocusedContainerColor = Slate900
-                                    )
+                                    label = strings.m3uUrlLabel,
+                                    placeholder = strings.m3uUrlPlaceholder,
+                                    leadingIcon = Icons.Default.Link,
+                                    isAr = isAr,
+                                    testTag = "input_m3u_url"
                                 )
                             }
 
@@ -559,103 +548,57 @@ fun SourcesScreen(
                                     text = strings.xtreamLoginSubtitle,
                                     fontSize = 12.sp,
                                     color = Slate400,
-                                    modifier = Modifier.padding(top = 2.dp, bottom = 10.dp)
+                                    modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
                                 )
                             }
 
                             item {
-                                OutlinedTextField(
+                                TvSafeTextField(
                                     value = xtreamSourceName,
                                     onValueChange = { xtreamSourceName = it },
-                                    label = { Text(strings.playlistName) },
-                                    placeholder = { Text("Premium Xtream Provider") },
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("input_xtream_name"),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = PureWhite,
-                                        unfocusedTextColor = PureWhite,
-                                        focusedBorderColor = AccentCyan,
-                                        unfocusedBorderColor = Slate700,
-                                        focusedContainerColor = Slate900,
-                                        unfocusedContainerColor = Slate900
-                                    )
+                                    label = strings.playlistName,
+                                    placeholder = "Premium Xtream Provider",
+                                    isAr = isAr,
+                                    testTag = "input_xtream_name"
                                 )
                             }
 
                             item {
-                                OutlinedTextField(
+                                TvSafeTextField(
                                     value = serverUrl,
                                     onValueChange = { serverUrl = it },
-                                    label = { Text(strings.serverUrl) },
-                                    leadingIcon = { Icon(Icons.Default.Link, null, tint = AccentCyan) },
-                                    placeholder = { Text("http://server.com:8080") },
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("input_xtream_server"),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = PureWhite,
-                                        unfocusedTextColor = PureWhite,
-                                        focusedBorderColor = AccentCyan,
-                                        unfocusedBorderColor = Slate700,
-                                        focusedContainerColor = Slate900,
-                                        unfocusedContainerColor = Slate900
-                                    )
+                                    label = strings.serverUrl,
+                                    placeholder = "http://server.com:8080",
+                                    leadingIcon = Icons.Default.Link,
+                                    isAr = isAr,
+                                    testTag = "input_xtream_server"
                                 )
                             }
 
                             item {
-                                OutlinedTextField(
+                                TvSafeTextField(
                                     value = username,
                                     onValueChange = { username = it },
-                                    label = { Text(strings.username) },
-                                    leadingIcon = { Icon(Icons.Default.Person, null, tint = AccentCyan) },
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("input_xtream_username"),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = PureWhite,
-                                        unfocusedTextColor = PureWhite,
-                                        focusedBorderColor = AccentCyan,
-                                        unfocusedBorderColor = Slate700,
-                                        focusedContainerColor = Slate900,
-                                        unfocusedContainerColor = Slate900
-                                    )
+                                    label = strings.username,
+                                    placeholder = "username",
+                                    leadingIcon = Icons.Default.Person,
+                                    isAr = isAr,
+                                    testTag = "input_xtream_username"
                                 )
                             }
 
                             item {
-                                OutlinedTextField(
+                                TvSafeTextField(
                                     value = password,
                                     onValueChange = { password = it },
-                                    label = { Text(strings.password) },
-                                    leadingIcon = { Icon(Icons.Default.Lock, null, tint = AccentCyan) },
-                                    trailingIcon = {
-                                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                                            Icon(
-                                                imageVector = if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                                contentDescription = "Toggle password",
-                                                tint = Slate400
-                                            )
-                                        }
-                                    },
-                                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("input_xtream_password"),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = PureWhite,
-                                        unfocusedTextColor = PureWhite,
-                                        focusedBorderColor = AccentCyan,
-                                        unfocusedBorderColor = Slate700,
-                                        focusedContainerColor = Slate900,
-                                        unfocusedContainerColor = Slate900
-                                    )
+                                    label = strings.password,
+                                    placeholder = "••••••••",
+                                    leadingIcon = Icons.Default.Lock,
+                                    isPassword = true,
+                                    passwordVisible = passwordVisible,
+                                    onTogglePasswordVisibility = { passwordVisible = !passwordVisible },
+                                    isAr = isAr,
+                                    testTag = "input_xtream_password"
                                 )
                             }
 
@@ -878,36 +821,17 @@ fun SourcesScreen(
                         }
 
                         3 -> {
-                            // TAB 3: ACCOUNT PROFILE, PLAYER SETTINGS & SUBSCRIPTION INFO
+                            // TAB 3: ACCOUNT PROFILE FIRST (TV FOCUS FRIENDLY), THEN PLAYER SETTINGS
                             item {
-                                Text(
-                                    text = if (isAr) "معلومات الحساب وإعدادات المشغّل" else "Account Profile & Player Settings",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = PureWhite
-                                )
-                                Text(
-                                    text = if (isAr) {
-                                        "تفاصيل الاشتراك النشط، تاريخ الانتهاء، واختيار محرك التشغيل الافتراضي"
-                                    } else {
-                                        "Active subscription details, expiration date, and default video player engine"
-                                    },
-                                    fontSize = 12.sp,
-                                    color = Slate400,
-                                    modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
+                                AccountProfileCard(
+                                    source = activeSource,
+                                    isAr = isAr
                                 )
                             }
 
                             // بطاقة اختيار المشغّل الافتراضي (ExoPlayer / LibVLC / Auto)
                             item {
                                 DefaultPlayerSettingCard()
-                            }
-
-                            item {
-                                AccountProfileCard(
-                                    source = activeSource,
-                                    isAr = isAr
-                                )
                             }
 
                             if (activeSource?.maxConnections == 1) {
@@ -978,19 +902,205 @@ fun SourcesScreen(
     }
 }
 
+/**
+ * TV Remote-Safe Input Field:
+ * Does NOT open the virtual keyboard or trap D-Pad navigation until the user
+ * explicitly presses OK / Enter (or taps on mobile) to enter editing mode.
+ */
+@Composable
+private fun TvSafeTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    placeholder: String,
+    isAr: Boolean,
+    leadingIcon: ImageVector? = null,
+    isPassword: Boolean = false,
+    passwordVisible: Boolean = false,
+    onTogglePasswordVisibility: (() -> Unit)? = null,
+    testTag: String = ""
+) {
+    var isEditing by remember { mutableStateOf(false) }
+    val boxInteraction = remember { MutableInteractionSource() }
+    val isBoxFocused by boxInteraction.collectIsFocusedAsState()
+    val textFieldFocusRequester = remember { FocusRequester() }
+    val boxFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+
+    if (!isEditing) {
+        val displayValue = when {
+            value.isBlank() -> placeholder
+            isPassword && !passwordVisible -> "•".repeat(value.length.coerceIn(6, 14))
+            else -> value
+        }
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(boxFocusRequester)
+                .clip(RoundedCornerShape(12.dp))
+                .border(
+                    width = if (isBoxFocused) 3.dp else 1.dp,
+                    color = if (isBoxFocused) AccentCyan else Slate700,
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .focusable(interactionSource = boxInteraction)
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyUp &&
+                        (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)
+                    ) {
+                        isEditing = true
+                        true
+                    } else false
+                }
+                .clickable(interactionSource = boxInteraction, indication = null) {
+                    isEditing = true
+                }
+                .testTag(testTag),
+            colors = CardDefaults.cardColors(
+                containerColor = if (isBoxFocused) Slate850 else Slate900
+            ),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (leadingIcon != null) {
+                    Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = null,
+                        tint = if (isBoxFocused) AccentCyan else Slate400,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isBoxFocused) AccentCyan else Slate400
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = displayValue,
+                        fontSize = 14.sp,
+                        color = if (value.isBlank()) Slate400 else PureWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isBoxFocused) {
+                        Text(
+                            text = if (isAr) "اضغط للكتابة" else "OK to edit",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentCyan,
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = null,
+                        tint = if (isBoxFocused) AccentCyan else Slate400,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    } else {
+        LaunchedEffect(Unit) {
+            try {
+                textFieldFocusRequester.requestFocus()
+                keyboardController?.show()
+            } catch (_: Exception) {}
+        }
+
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(label) },
+            placeholder = { Text(placeholder) },
+            leadingIcon = leadingIcon?.let { icon ->
+                { Icon(icon, null, tint = AccentCyan) }
+            },
+            trailingIcon = if (isPassword && onTogglePasswordVisibility != null) {
+                {
+                    IconButton(onClick = onTogglePasswordVisibility) {
+                        Icon(
+                            imageVector = if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                            contentDescription = "Toggle password",
+                            tint = Slate400
+                        )
+                    }
+                }
+            } else null,
+            visualTransformation = if (isPassword && !passwordVisible) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (isPassword) KeyboardType.Password else KeyboardType.Uri,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = {
+                    keyboardController?.hide()
+                    isEditing = false
+                }
+            ),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(textFieldFocusRequester)
+                .onFocusChanged { focusState ->
+                    if (!focusState.isFocused && isEditing) {
+                        // Keep stable while typing; user exits with Done or Back
+                    }
+                }
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyUp &&
+                        (event.key == Key.Back || event.key == Key.Escape)
+                    ) {
+                        keyboardController?.hide()
+                        isEditing = false
+                        focusManager.clearFocus()
+                        true
+                    } else false
+                }
+                .testTag(testTag),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = PureWhite,
+                unfocusedTextColor = PureWhite,
+                focusedBorderColor = AccentCyan,
+                unfocusedBorderColor = Slate700,
+                focusedContainerColor = Slate900,
+                unfocusedContainerColor = Slate900
+            )
+        )
+    }
+}
+
 @Composable
 private fun AccountProfileCard(
     source: IptvSource?,
     isAr: Boolean
 ) {
     val strings = LocalAppStrings.current
+    val cardInteraction = remember { MutableInteractionSource() }
+    val isCardFocused by cardInteraction.collectIsFocusedAsState()
 
     if (source == null) {
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusable(interactionSource = cardInteraction),
             colors = CardDefaults.cardColors(containerColor = Slate900),
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, Slate800)
+            border = BorderStroke(if (isCardFocused) 2.5.dp else 1.dp, if (isCardFocused) AccentCyan else Slate800)
         ) {
             Text(
                 text = if (isAr) "لا يوجد مصدر نشط حالياً." else "No active source selected.",
@@ -1039,16 +1149,20 @@ private fun AccountProfileCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .focusable(interactionSource = cardInteraction)
             .testTag("account_profile_card"),
         colors = CardDefaults.cardColors(containerColor = Slate900),
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.5.dp, Slate800)
+        border = BorderStroke(
+            width = if (isCardFocused) 2.5.dp else 1.5.dp,
+            color = if (isCardFocused) AccentCyan else Slate800
+        )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Header with Avatar & Provider Name
             Row(
@@ -1218,8 +1332,16 @@ private fun ProfileInfoRow(
     value: String,
     valueColor: Color
 ) {
+    val rowInteraction = remember { MutableInteractionSource() }
+    val isRowFocused by rowInteraction.collectIsFocusedAsState()
+
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isRowFocused) Slate850 else Color.Transparent)
+            .focusable(interactionSource = rowInteraction)
+            .padding(vertical = 4.dp, horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -1237,7 +1359,7 @@ private fun ProfileInfoRow(
             Text(
                 text = label,
                 fontSize = 12.sp,
-                color = Slate400,
+                color = if (isRowFocused) PureWhite else Slate400,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
