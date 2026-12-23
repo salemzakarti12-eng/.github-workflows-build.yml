@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 @OptIn(UnstableApi::class)
 class ExoPlayerManager(
@@ -45,11 +46,19 @@ class ExoPlayerManager(
     // Callback triggered immediately when a Movie reaches STATE_ENDED
     var onMovieEnded: ((IptvItem) -> Unit)? = null
 
+    // Optional hook to push playback progress directly to IptvRepository / Cloud Firestore
+    var onProgressSyncToCloud: ((item: IptvItem, positionMs: Long, durationMs: Long) -> Unit)? = null
+
+    // Optional hook to query latest cloud progress directly from IptvRepository
+    var onQueryCloudProgress: ((item: IptvItem) -> Long?)? = null
+
     // Persistent storage for Movie & TV Series resume positions
     private val positionPrefs: SharedPreferences =
         context.getSharedPreferences("hypnostream_playback_positions", Context.MODE_PRIVATE)
     private val appPrefs: SharedPreferences =
         context.getSharedPreferences("hypnostream_prefs", Context.MODE_PRIVATE)
+
+    private var lastCloudSyncTimestampMs: Long = 0L
 
     private val httpDataSourceFactory = DefaultHttpDataSource.Factory()
         .setUserAgent("IPTVSmartersPlayer")
@@ -127,7 +136,11 @@ class ExoPlayerManager(
                     }
                     Player.STATE_ENDED -> {
                         val endedItem = _uiState.value.currentItem
-                        endedItem?.let { clearSavedPosition(it) }
+                        endedItem?.let {
+                            clearSavedPosition(it)
+                            val dur = player.duration.coerceAtLeast(60_000L)
+                            onProgressSyncToCloud?.invoke(it, dur, dur)
+                        }
                         _uiState.value = _uiState.value.copy(
                             isBuffering = false,
                             isPlaying = false
@@ -150,13 +163,13 @@ class ExoPlayerManager(
                     startProgressTracker()
                     scheduleControlsAutoHide()
                 } else {
-                    saveCurrentPlaybackPosition()
+                    saveCurrentPlaybackPosition(forceCloudPush = true)
                     stopProgressTracker()
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                saveCurrentPlaybackPosition()
+                saveCurrentPlaybackPosition(forceCloudPush = true)
                 if (retryCount < maxRetries) {
                     retryCount++
                     _uiState.value = _uiState.value.copy(
@@ -281,7 +294,6 @@ class ExoPlayerManager(
         var paramsBuilder = player.trackSelectionParameters.buildUpon()
         var modified = false
 
-        // Match Audio Track if needed
         if (!savedAudioLang.isNullOrBlank() || !savedAudioLabel.isNullOrBlank()) {
             val matchedAudio = findMatchingTrackOverride(
                 tracks = tracks,
@@ -297,7 +309,6 @@ class ExoPlayerManager(
             }
         }
 
-        // Match Subtitle Track if enabled and external subtitle wasn't manually loaded
         if (!subDisabled && activeSubtitleConfigs.isEmpty() && (!savedSubLang.isNullOrBlank() || !savedSubLabel.isNullOrBlank())) {
             val matchedSub = findMatchingTrackOverride(
                 tracks = tracks,
@@ -377,30 +388,91 @@ class ExoPlayerManager(
         return "resume_${item.id}_${item.streamUrl.hashCode()}"
     }
 
+    private fun cloudScopedKey(item: IptvItem): String {
+        val resolvedType = if (item.type == IptvType.LIVE_TV && isVodOrSeries(item)) {
+            if (item.seasonNumber != null || item.episodeNumber != null) IptvType.SERIES else IptvType.MOVIE
+        } else {
+            item.type
+        }
+        return "${resolvedType.name}::${item.id}"
+    }
+
+    private fun readSyncedCloudPositionFromPrefs(item: IptvItem): Pair<Long, Long>? {
+        val raw = appPrefs.getString("watch_progress_map", null) ?: return null
+        return try {
+            val root = JSONObject(raw)
+            val key = cloudScopedKey(item)
+            val obj = root.optJSONObject(key)
+                ?: root.optJSONObject("${IptvType.MOVIE.name}::${item.id}")
+                ?: root.optJSONObject("${IptvType.SERIES.name}::${item.id}")
+                ?: return null
+            val pos = obj.optLong("positionMs", 0L)
+            val updatedAt = obj.optLong("updatedAt", 0L)
+            if (pos > 0L) Pair(pos, updatedAt) else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun getSavedPosition(item: IptvItem): Long {
         if (!isVodOrSeries(item)) return 0L
-        return positionPrefs.getLong(positionKey(item), 0L).coerceAtLeast(0L)
+
+        val localPos = positionPrefs.getLong(positionKey(item), 0L).coerceAtLeast(0L)
+        val localUpdated = positionPrefs.getLong("${positionKey(item)}_ts", 0L)
+
+        // 1. Check direct hook if provided by ViewModel/Repository
+        val directCloudPos = onQueryCloudProgress?.invoke(item)?.coerceAtLeast(0L) ?: 0L
+
+        // 2. Check Firestore-synced map stored in shared preferences
+        val syncedCloudPair = readSyncedCloudPositionFromPrefs(item)
+        val syncedCloudPos = syncedCloudPair?.first ?: 0L
+        val syncedCloudUpdated = syncedCloudPair?.second ?: 0L
+
+        return when {
+            directCloudPos > 5_000L && syncedCloudUpdated >= localUpdated -> directCloudPos
+            syncedCloudPos > 5_000L && syncedCloudUpdated > localUpdated -> syncedCloudPos
+            localPos > 5_000L -> localPos
+            directCloudPos > 5_000L -> directCloudPos
+            syncedCloudPos > 5_000L -> syncedCloudPos
+            else -> 0L
+        }
     }
 
     fun clearSavedPosition(item: IptvItem) {
-        positionPrefs.edit().remove(positionKey(item)).apply()
+        positionPrefs.edit()
+            .remove(positionKey(item))
+            .remove("${positionKey(item)}_ts")
+            .apply()
     }
 
-    fun saveCurrentPlaybackPosition() {
+    fun saveCurrentPlaybackPosition(forceCloudPush: Boolean = false) {
         val currentItem = _uiState.value.currentItem ?: return
         if (!isVodOrSeries(currentItem)) return
 
         val pos = player.currentPosition
         val dur = player.duration
+        val now = System.currentTimeMillis()
+
         if (dur > 60_000L && pos >= (dur * 0.95).toLong()) {
             clearSavedPosition(currentItem)
+            onProgressSyncToCloud?.invoke(currentItem, dur, dur)
+            lastCloudSyncTimestampMs = now
         } else if (pos > 5_000L) {
-            positionPrefs.edit().putLong(positionKey(currentItem), pos).apply()
+            positionPrefs.edit()
+                .putLong(positionKey(currentItem), pos)
+                .putLong("${positionKey(currentItem)}_ts", now)
+                .apply()
+
+            // Push to Firestore on Pause/Seek/Stop or every 30 seconds during active playback
+            if (forceCloudPush || (now - lastCloudSyncTimestampMs) >= 30_000L) {
+                lastCloudSyncTimestampMs = now
+                onProgressSyncToCloud?.invoke(currentItem, pos, dur.coerceAtLeast(pos + 60_000L))
+            }
         }
     }
 
     fun playItem(item: IptvItem) {
-        saveCurrentPlaybackPosition()
+        saveCurrentPlaybackPosition(forceCloudPush = true)
 
         retryCount = 0
         reconnectJob?.cancel()
@@ -486,7 +558,7 @@ class ExoPlayerManager(
 
     fun togglePlayPause() {
         if (player.isPlaying) {
-            saveCurrentPlaybackPosition()
+            saveCurrentPlaybackPosition(forceCloudPush = true)
             player.pause()
             showControlsPermanently()
         } else {
@@ -500,7 +572,7 @@ class ExoPlayerManager(
         val target = positionMs.coerceIn(0L, player.duration.coerceAtLeast(0L))
         player.seekTo(target)
         _uiState.value = _uiState.value.copy(currentPositionMs = target)
-        saveCurrentPlaybackPosition()
+        saveCurrentPlaybackPosition(forceCloudPush = true)
     }
 
     fun seekRelative(deltaMs: Long) {
@@ -582,7 +654,7 @@ class ExoPlayerManager(
                 )
                 tickCount++
                 if (tickCount % 3 == 0) {
-                    saveCurrentPlaybackPosition()
+                    saveCurrentPlaybackPosition(forceCloudPush = false)
                 }
                 delay(1000)
             }
@@ -597,7 +669,7 @@ class ExoPlayerManager(
 
     fun loadExternalSubtitle(uri: Uri, label: String = "External Subtitle") {
         val currentItem = _uiState.value.currentItem ?: return
-        saveCurrentPlaybackPosition()
+        saveCurrentPlaybackPosition(forceCloudPush = false)
         val currentPos = player.currentPosition.coerceAtLeast(0L)
 
         try {
@@ -750,7 +822,6 @@ class ExoPlayerManager(
             val override = TrackSelectionOverride(group.mediaTrackGroup, track.trackIndex)
             val audioAliases = expandLanguageAliases(track.language)
 
-            // Persist user's chosen audio language & label for resume and next episodes
             appPrefs.edit()
                 .putString("pref_audio_lang", track.language.orEmpty())
                 .putString("pref_audio_label", track.label)
@@ -778,7 +849,6 @@ class ExoPlayerManager(
             val override = TrackSelectionOverride(group.mediaTrackGroup, track.trackIndex)
             val subAliases = expandLanguageAliases(track.language)
 
-            // Persist user's chosen subtitle language & label for resume and next episodes
             appPrefs.edit()
                 .putString("pref_sub_lang", track.language.orEmpty())
                 .putString("pref_sub_label", track.label)
@@ -801,7 +871,6 @@ class ExoPlayerManager(
     }
 
     fun disableSubtitles() {
-        // Persist user's choice to keep subtitles turned off across episodes
         appPrefs.edit()
             .putBoolean("pref_sub_disabled", true)
             .apply()
@@ -815,7 +884,7 @@ class ExoPlayerManager(
     }
 
     fun stop() {
-        saveCurrentPlaybackPosition()
+        saveCurrentPlaybackPosition(forceCloudPush = true)
         reconnectJob?.cancel()
         progressJob?.cancel()
         controlsHideJob?.cancel()
@@ -825,7 +894,7 @@ class ExoPlayerManager(
     }
 
     fun release() {
-        saveCurrentPlaybackPosition()
+        saveCurrentPlaybackPosition(forceCloudPush = true)
         reconnectJob?.cancel()
         progressJob?.cancel()
         controlsHideJob?.cancel()
