@@ -277,10 +277,6 @@ class ExoPlayerManager(
         player.trackSelectionParameters = builder.build()
     }
 
-    /**
-     * Fallback matcher for servers that omit ISO language metadata and only put
-     * language names inside track labels (e.g., "Arabic", "عربي", "English").
-     */
     private fun applyFallbackTrackMatchingIfNeeded(tracks: Tracks) {
         if (appliedPreferencesForCurrentItem || tracks.groups.isEmpty()) return
         appliedPreferencesForCurrentItem = true
@@ -420,10 +416,8 @@ class ExoPlayerManager(
         val localPos = positionPrefs.getLong(positionKey(item), 0L).coerceAtLeast(0L)
         val localUpdated = positionPrefs.getLong("${positionKey(item)}_ts", 0L)
 
-        // 1. Check direct hook if provided by ViewModel/Repository
         val directCloudPos = onQueryCloudProgress?.invoke(item)?.coerceAtLeast(0L) ?: 0L
 
-        // 2. Check Firestore-synced map stored in shared preferences
         val syncedCloudPair = readSyncedCloudPositionFromPrefs(item)
         val syncedCloudPos = syncedCloudPair?.first ?: 0L
         val syncedCloudUpdated = syncedCloudPair?.second ?: 0L
@@ -463,7 +457,6 @@ class ExoPlayerManager(
                 .putLong("${positionKey(currentItem)}_ts", now)
                 .apply()
 
-            // Push to Firestore on Pause/Seek/Stop or every 30 seconds during active playback
             if (forceCloudPush || (now - lastCloudSyncTimestampMs) >= 30_000L) {
                 lastCloudSyncTimestampMs = now
                 onProgressSyncToCloud?.invoke(currentItem, pos, dur.coerceAtLeast(pos + 60_000L))
@@ -481,7 +474,6 @@ class ExoPlayerManager(
         _subtitleOffsetMs.value = 0L
         appliedPreferencesForCurrentItem = false
 
-        // Reset stale per-item track overrides and apply user's saved language preferences
         applyPersistedLanguageParameters()
 
         val resumePos = getSavedPosition(item)
