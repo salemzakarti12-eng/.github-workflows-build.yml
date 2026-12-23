@@ -414,7 +414,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        repository.recordRecentlyWatched(normalizedItem)
+        val activeSeriesParent = if (resolvedType == IptvType.SERIES) _selectedSeries.value else null
+        repository.recordRecentlyWatched(normalizedItem, activeSeriesParent)
         playerManager.playItem(normalizedItem)
         navigateTo(Screen.PLAYER)
         verifyConcurrentUsage(isMultiView = false)
