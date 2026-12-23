@@ -15,6 +15,9 @@ import com.example.parser.XtreamCodesClient
 import com.example.parser.XtreamUrlDetector
 import com.example.ui.locale.AppLanguageManager
 import com.example.ui.player.EpgManager
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,11 +35,20 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
+
+data class PlaybackProgressInfo(
+    val itemId: String,
+    val title: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val updatedAt: Long = System.currentTimeMillis()
+)
 
 class IptvRepository(context: Context) {
 
@@ -50,6 +62,19 @@ class IptvRepository(context: Context) {
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
+
+    // Firebase Firestore Cloud Sync
+    private val firestore: FirebaseFirestore? by lazy {
+        try {
+            FirebaseFirestore.getInstance()
+        } catch (_: Exception) {
+            null
+        }
+    }
+    private var cloudSyncListener: ListenerRegistration? = null
+    private var activeCloudAccountId: String? = null
+    @Volatile
+    private var isApplyingCloudUpdate: Boolean = false
 
     private val _sources = MutableStateFlow<List<IptvSource>>(emptyList())
     val sources: StateFlow<List<IptvSource>> = _sources.asStateFlow()
@@ -92,6 +117,9 @@ class IptvRepository(context: Context) {
     private val _recentlyWatched = MutableStateFlow<List<IptvItem>>(emptyList())
     val recentlyWatched: StateFlow<List<IptvItem>> = _recentlyWatched.asStateFlow()
 
+    private val _watchProgressMap = MutableStateFlow>(emptyMap())
+    val watchProgressMap: StateFlow> = _watchProgressMap.asStateFlow()
+
     private val _isLoading = MutableStateFlow<Boolean>(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
@@ -131,6 +159,272 @@ class IptvRepository(context: Context) {
     init {
         loadPersistedState()
     }
+
+    // ==================== CLOUD SYNC ENGINE (FIRESTORE) ====================
+
+    private fun sha256(input: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun computeCloudAccountId(source: IptvSource?): String? {
+        if (source == null) return null
+        val rawIdentity = when (source.type) {
+            SourceType.XTREAM_CODES -> {
+                val host = normalizeServerUrl(source.serverUrl)
+                    .removePrefix("http://")
+                    .removePrefix("https://")
+                    .lowercase()
+                val user = source.username.trim().lowercase()
+                if (host.isBlank() || user.isBlank()) return null
+                "xtream|$host|$user"
+            }
+            SourceType.M3U_URL -> {
+                val url = source.m3uUrl.trim().lowercase()
+                if (url.isBlank()) return null
+                "m3u|$url"
+            }
+            else -> return null
+        }
+        return "acc_${sha256(rawIdentity).take(32)}"
+    }
+
+    private fun attachCloudSyncForSource(source: IptvSource?) {
+        val newAccountId = computeCloudAccountId(source)
+        if (newAccountId == activeCloudAccountId && cloudSyncListener != null) return
+
+        cloudSyncListener?.remove()
+        cloudSyncListener = null
+        activeCloudAccountId = newAccountId
+
+        val db = firestore ?: return
+        if (newAccountId == null) return
+
+        val docRef = db.collection("hypnostream_users").document(newAccountId)
+
+        // استماع لحظي للتغييرات القادمة من الأجهزة الأخرى
+        cloudSyncListener = docRef.addSnapshotListener { snapshot, error ->
+            if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
+            if (snapshot.metadata.hasPendingWrites()) return@addSnapshotListener
+
+            repositoryScope.launch {
+                try {
+                    isApplyingCloudUpdate = true
+
+                    // 1. مزامنة المفضلة
+                    @Suppress("UNCHECKED_CAST")
+                    val cloudFavsList = snapshot.get("favorites") as? List<String>
+                    if (cloudFavsList != null) {
+                        val cloudFavSet = cloudFavsList.toSet()
+                        if (cloudFavSet != _favorites.value) {
+                            _favorites.value = cloudFavSet
+                            prefs.edit().putStringSet("favorites", cloudFavSet).apply()
+                            refreshDisplayedFavorites(cloudFavSet)
+                        }
+                    }
+
+                    // 2. مزامنة سجل المشاهدة (Continue Watching / History)
+                    val cloudHistoryJson = snapshot.getString("watchHistoryJson")
+                    if (!cloudHistoryJson.isNullOrBlank()) {
+                        val parsedHistory = parseHistoryJson(cloudHistoryJson)
+                        if (parsedHistory.isNotEmpty() && parsedHistory != _recentlyWatched.value) {
+                            _recentlyWatched.value = parsedHistory
+                            prefs.edit().putString("watch_history", cloudHistoryJson).apply()
+                        }
+                    }
+
+                    // 3. مزامنة نقاط التوقف (الوقت الدقيق لكل فيلم/حلقة)
+                    val cloudProgressJson = snapshot.getString("playbackProgressJson")
+                    if (!cloudProgressJson.isNullOrBlank()) {
+                        val cloudMap = parseProgressJson(cloudProgressJson)
+                        if (cloudMap.isNotEmpty()) {
+                            val merged = _watchProgressMap.value.toMutableMap()
+                            var changed = false
+                            for ((k, cloudInfo) in cloudMap) {
+                                val localInfo = merged[k]
+                                if (localInfo == null || cloudInfo.updatedAt > localInfo.updatedAt) {
+                                    merged[k] = cloudInfo
+                                    changed = true
+                                }
+                            }
+                            if (changed) {
+                                _watchProgressMap.value = merged
+                                persistWatchProgressLocal(merged)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    isApplyingCloudUpdate = false
+                }
+            }
+        }
+
+        // رفع البيانات المحلية الحالية إن لم تكن موجودة في السحابة بعد
+        docRef.get().addOnSuccessListener { doc ->
+            if (!doc.exists()) {
+                pushFullStateToCloud()
+            }
+        }
+    }
+
+    private fun pushFullStateToCloud() {
+        if (isApplyingCloudUpdate) return
+        val db = firestore ?: return
+        val accountId = activeCloudAccountId ?: return
+
+        val payload = hashMapOf<String, Any>(
+            "favorites" to _favorites.value.toList(),
+            "watchHistoryJson" to serializeHistoryToJson(_recentlyWatched.value),
+            "playbackProgressJson" to serializeProgressToJson(_watchProgressMap.value),
+            "updatedAt" to System.currentTimeMillis()
+        )
+        db.collection("hypnostream_users")
+            .document(accountId)
+            .set(payload, SetOptions.merge())
+    }
+
+    private fun pushFavoritesToCloud(favs: Set<String>) {
+        if (isApplyingCloudUpdate) return
+        val db = firestore ?: return
+        val accountId = activeCloudAccountId ?: return
+
+        db.collection("hypnostream_users")
+            .document(accountId)
+            .set(
+                mapOf(
+                    "favorites" to favs.toList(),
+                    "updatedAt" to System.currentTimeMillis()
+                ),
+                SetOptions.merge()
+            )
+    }
+
+    private fun pushHistoryToCloud(historyList: List<IptvItem>) {
+        if (isApplyingCloudUpdate) return
+        val db = firestore ?: return
+        val accountId = activeCloudAccountId ?: return
+
+        db.collection("hypnostream_users")
+            .document(accountId)
+            .set(
+                mapOf(
+                    "watchHistoryJson" to serializeHistoryToJson(historyList),
+                    "updatedAt" to System.currentTimeMillis()
+                ),
+                SetOptions.merge()
+            )
+    }
+
+    private fun pushProgressToCloud(progressMap: Map<String, PlaybackProgressInfo>) {
+        if (isApplyingCloudUpdate) return
+        val db = firestore ?: return
+        val accountId = activeCloudAccountId ?: return
+
+        db.collection("hypnostream_users")
+            .document(accountId)
+            .set(
+                mapOf(
+                    "playbackProgressJson" to serializeProgressToJson(progressMap),
+                    "updatedAt" to System.currentTimeMillis()
+                ),
+                SetOptions.merge()
+            )
+    }
+
+    fun savePlaybackProgress(item: IptvItem, positionMs: Long, durationMs: Long) {
+        if (item.type == IptvType.LIVE_TV || durationMs <= 10_000L) return
+
+        val key = "${item.type.name}::${item.id}"
+        val current = _watchProgressMap.value.toMutableMap()
+
+        // إذا اكتمل 95% من الفيلم/الحلقة نعتبره منتهياً ونحذف نقطة التوقف
+        if (positionMs >= (durationMs * 0.95).toLong()) {
+            current.remove(key)
+        } else if (positionMs > 5_000L) {
+            current[key] = PlaybackProgressInfo(
+                itemId = item.id,
+                title = item.name,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                updatedAt = System.currentTimeMillis()
+            )
+        } else {
+            return
+        }
+
+        // الاحتفاظ بآخر 150 عنصر فقط لتقليل حجم البيانات
+        if (current.size > 150) {
+            val oldestKey = current.entries.minByOrNull { it.value.updatedAt }?.key
+            if (oldestKey != null) current.remove(oldestKey)
+        }
+
+        _watchProgressMap.value = current
+        persistWatchProgressLocal(current)
+        pushProgressToCloud(current)
+    }
+
+    fun getPlaybackProgress(item: IptvItem): PlaybackProgressInfo? {
+        val key = "${item.type.name}::${item.id}"
+        return _watchProgressMap.value[key]
+    }
+
+    private fun loadPersistedWatchProgress() {
+        val raw = prefs.getString("watch_progress_map", null) ?: return
+        _watchProgressMap.value = parseProgressJson(raw)
+    }
+
+    private fun persistWatchProgressLocal(map: Map<String, PlaybackProgressInfo>) {
+        prefs.edit().putString("watch_progress_map", serializeProgressToJson(map)).apply()
+    }
+
+    private fun serializeProgressToJson(map: Map<String, PlaybackProgressInfo>): String {
+        val root = JSONObject()
+        for ((key, info) in map) {
+            root.put(
+                key,
+                JSONObject().apply {
+                    put("itemId", info.itemId)
+                    put("title", info.title)
+                    put("positionMs", info.positionMs)
+                    put("durationMs", info.durationMs)
+                    put("updatedAt", info.updatedAt)
+                }
+            )
+        }
+        return root.toString()
+    }
+
+    private fun parseProgressJson(jsonStr: String): Map<String, PlaybackProgressInfo> {
+        return try {
+            val root = JSONObject(jsonStr)
+            val result = mutableMapOf<String, PlaybackProgressInfo>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val obj = root.optJSONObject(key) ?: continue
+                result[key] = PlaybackProgressInfo(
+                    itemId = obj.optString("itemId", key),
+                    title = obj.optString("title", ""),
+                    positionMs = obj.optLong("positionMs", 0L),
+                    durationMs = obj.optLong("durationMs", 0L),
+                    updatedAt = obj.optLong("updatedAt", 0L)
+                )
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun refreshDisplayedFavorites(favs: Set<String>) {
+        _displayedItems.value = _displayedItems.value.map {
+            val isFav = isItemFavorite(it.type, it.id, favs)
+            if (it.isFavorite != isFav) it.copy(isFavorite = isFav) else it
+        }
+    }
+
+    // ==================== END CLOUD SYNC ENGINE ====================
 
     private fun normalizeServerUrl(raw: String): String {
         var clean = raw.trim().trimEnd('/')
@@ -246,6 +540,7 @@ class IptvRepository(context: Context) {
         _favorites.value = favStrings
 
         loadPersistedHistory()
+        loadPersistedWatchProgress()
 
         val sourcesJson = prefs.getString("saved_sources", null)
         val loadedSources = mutableListOf<IptvSource>()
@@ -299,6 +594,7 @@ class IptvRepository(context: Context) {
             ?: loadedSources.firstOrNull { it.isActive }
             ?: loadedSources.first()
         _activeSource.value = active
+        attachCloudSyncForSource(active)
 
         when (active.type) {
             SourceType.DEMO -> {
@@ -371,9 +667,8 @@ class IptvRepository(context: Context) {
         }
     }
 
-    private fun loadPersistedHistory() {
-        val historyJson = prefs.getString("watch_history", null) ?: return
-        try {
+    private fun parseHistoryJson(historyJson: String): List<IptvItem> {
+        return try {
             val array = JSONArray(historyJson)
             val list = mutableListOf<IptvItem>()
             for (i in 0 until array.length()) {
@@ -396,13 +691,15 @@ class IptvRepository(context: Context) {
                     )
                 )
             }
-            _recentlyWatched.value = list
-        } catch (_: Exception) {}
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
-    private fun persistHistory() {
+    private fun serializeHistoryToJson(items: List<IptvItem>): String {
         val array = JSONArray()
-        for (item in _recentlyWatched.value) {
+        for (item in items) {
             if (item.type == IptvType.LIVE_TV) continue
             val obj = JSONObject().apply {
                 put("id", item.id)
@@ -418,7 +715,18 @@ class IptvRepository(context: Context) {
             }
             array.put(obj)
         }
-        prefs.edit().putString("watch_history", array.toString()).apply()
+        return array.toString()
+    }
+
+    private fun loadPersistedHistory() {
+        val historyJson = prefs.getString("watch_history", null) ?: return
+        _recentlyWatched.value = parseHistoryJson(historyJson)
+    }
+
+    private fun persistHistory() {
+        val serialized = serializeHistoryToJson(_recentlyWatched.value)
+        prefs.edit().putString("watch_history", serialized).apply()
+        pushHistoryToCloud(_recentlyWatched.value)
     }
 
     private fun persistSources() {
@@ -467,6 +775,7 @@ class IptvRepository(context: Context) {
         }
         _favorites.value = current
         prefs.edit().putStringSet("favorites", current).apply()
+        pushFavoritesToCloud(current)
 
         _displayedItems.value = _displayedItems.value.map {
             if (it.id == itemId && it.type == resolvedType) it.copy(isFavorite = nowFav) else it
@@ -541,6 +850,7 @@ class IptvRepository(context: Context) {
     fun clearHistory() {
         _recentlyWatched.value = emptyList()
         prefs.edit().remove("watch_history").apply()
+        pushHistoryToCloud(emptyList())
     }
 
     fun loadDemoContent(source: IptvSource? = null) {
@@ -994,6 +1304,7 @@ class IptvRepository(context: Context) {
         _activeSource.value = updatedSource
         prefs.edit().putString("active_source_id", updatedSource.id).apply()
         persistSources()
+        attachCloudSyncForSource(updatedSource)
     }
 
     suspend fun getSeriesDetails(seriesItem: IptvItem): Result<SeriesDetails> = withContext(Dispatchers.IO) {
