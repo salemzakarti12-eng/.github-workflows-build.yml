@@ -1,3 +1,467 @@
+package com.example.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.example.model.CategoryInfo
+import com.example.model.IptvItem
+import com.example.model.IptvSource
+import com.example.model.IptvType
+import com.example.model.ParentsGuideInfo
+import com.example.model.ParentsGuideSeverity
+import com.example.model.SeriesDetails
+import com.example.model.SeriesEpisode
+import com.example.model.SeriesSeason
+import com.example.model.SourceType
+import com.example.parser.M3uParser
+import com.example.parser.XtreamCodesClient
+import com.example.parser.XtreamUrlDetector
+import com.example.ui.locale.AppLanguageManager
+import com.example.ui.player.EpgManager
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+
+data class CloudResumeEntry(
+    val itemId: String,
+    val title: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+class IptvRepository(context: Context) {
+
+    private val appContext: Context = context.applicationContext
+    private val prefs: SharedPreferences = appContext.getSharedPreferences("hypnostream_prefs", Context.MODE_PRIVATE)
+    private val xtreamClient = XtreamCodesClient()
+    private val repositoryScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val metadataHttpClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val parentsGuideCache = ConcurrentHashMap<String, ParentsGuideInfo>()
+
+    // Firebase Firestore Cloud Sync
+    private val firestore: FirebaseFirestore? by lazy {
+        try {
+            FirebaseFirestore.getInstance()
+        } catch (_: Exception) {
+            null
+        }
+    }
+    private var cloudSyncListener: ListenerRegistration? = null
+    private var activeCloudAccountId: String? = null
+    @Volatile
+    private var isApplyingCloudUpdate: Boolean = false
+
+    private val _sources = MutableStateFlow<List<IptvSource>>(emptyList())
+    val sources: StateFlow<List<IptvSource>> = _sources.asStateFlow()
+
+    private val _activeSource = MutableStateFlow<IptvSource?>(null)
+    val activeSource: StateFlow<IptvSource?> = _activeSource.asStateFlow()
+
+    private val _totalLiveCount = MutableStateFlow(0)
+    val totalLiveCount: StateFlow<Int> = _totalLiveCount.asStateFlow()
+
+    private val _totalMoviesCount = MutableStateFlow(0)
+    val totalMoviesCount: StateFlow<Int> = _totalMoviesCount.asStateFlow()
+
+    private val _totalSeriesCount = MutableStateFlow(0)
+    val totalSeriesCount: StateFlow<Int> = _totalSeriesCount.asStateFlow()
+
+    private val _liveCategories = MutableStateFlow<List<CategoryInfo>>(emptyList())
+    val liveCategories: StateFlow<List<CategoryInfo>> = _liveCategories.asStateFlow()
+
+    private val _movieCategories = MutableStateFlow<List<CategoryInfo>>(emptyList())
+    val movieCategories: StateFlow<List<CategoryInfo>> = _movieCategories.asStateFlow()
+
+    private val _seriesCategories = MutableStateFlow<List<CategoryInfo>>(emptyList())
+    val seriesCategories: StateFlow<List<CategoryInfo>> = _seriesCategories.asStateFlow()
+
+    private val liveStreamsByCategory = ConcurrentHashMap<String, MutableList<IptvItem>>()
+    private val movieStreamsByCategory = ConcurrentHashMap<String, MutableList<IptvItem>>()
+    private val seriesStreamsByCategory = ConcurrentHashMap<String, MutableList<IptvItem>>()
+
+    private val allLiveList = ArrayList<IptvItem>()
+    private val allMoviesList = ArrayList<IptvItem>()
+    private val allSeriesList = ArrayList<IptvItem>()
+
+    private val _displayedItems = MutableStateFlow<List<IptvItem>>(emptyList())
+    val displayedItems: StateFlow<List<IptvItem>> = _displayedItems.asStateFlow()
+
+    private val _favorites = MutableStateFlow<Set<String>>(emptySet())
+    val favorites: StateFlow<Set<String>> = _favorites.asStateFlow()
+
+    private val _recentlyWatched = MutableStateFlow<List<IptvItem>>(emptyList())
+    val recentlyWatched: StateFlow<List<IptvItem>> = _recentlyWatched.asStateFlow()
+
+    private val watchProgressCache = ConcurrentHashMap<String, CloudResumeEntry>()
+
+    private val _isLoading = MutableStateFlow<Boolean>(false)
+    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _appLanguage = MutableStateFlow(prefs.getString("app_language", "en") ?: "en")
+    val appLanguage: StateFlow<String> = _appLanguage.asStateFlow()
+
+    private val isAr: Boolean
+        get() = _appLanguage.value == "ar"
+
+    private fun favKey(type: IptvType, itemId: String): String = "${type.name}::$itemId"
+
+    private fun isItemFavorite(type: IptvType, itemId: String, favs: Set<String> = _favorites.value): Boolean {
+        val scopedKey = favKey(type, itemId)
+        if (favs.contains(scopedKey)) return true
+        if (!itemId.contains("::") && favs.contains(itemId)) {
+            val hasAnyScopedForType = favs.any { it.startsWith("${type.name}::") }
+            return !hasAnyScopedForType
+        }
+        return false
+    }
+
+    fun setAppLanguage(lang: String) {
+        val supportedCodes = AppLanguageManager.supportedLanguages.map { it.code }.toSet()
+        val normalized = lang.lowercase().takeIf { it in supportedCodes } ?: "en"
+        _appLanguage.value = normalized
+        prefs.edit().putString("app_language", normalized).apply()
+    }
+
+    fun toggleAppLanguage() {
+        val next = if (_appLanguage.value == "ar") "en" else "ar"
+        setAppLanguage(next)
+    }
+
+    init {
+        loadPersistedState()
+    }
+
+    // ==================== CLOUD SYNC ENGINE (FIRESTORE) ====================
+
+    private fun sha256(input: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun computeCloudAccountId(source: IptvSource?): String? {
+        if (source == null) return null
+        val rawIdentity = when (source.type) {
+            SourceType.XTREAM_CODES -> {
+                val host = normalizeServerUrl(source.serverUrl)
+                    .removePrefix("http://")
+                    .removePrefix("https://")
+                    .lowercase()
+                val user = source.username.trim().lowercase()
+                if (host.isBlank() || user.isBlank()) return null
+                "xtream|$host|$user"
+            }
+            SourceType.M3U_URL -> {
+                val url = source.m3uUrl.trim().lowercase()
+                if (url.isBlank()) return null
+                "m3u|$url"
+            }
+            else -> return null
+        }
+        return "acc_${sha256(rawIdentity).take(32)}"
+    }
+
+    private fun attachCloudSyncForSource(source: IptvSource?) {
+        val newAccountId = computeCloudAccountId(source)
+        if (newAccountId == activeCloudAccountId && cloudSyncListener != null) return
+
+        cloudSyncListener?.remove()
+        cloudSyncListener = null
+        activeCloudAccountId = newAccountId
+
+        val db = firestore ?: return
+        if (newAccountId == null) return
+
+        val docRef = db.collection("hypnostream_users").document(newAccountId)
+
+        cloudSyncListener = docRef.addSnapshotListener { snapshot, error ->
+            if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
+            if (snapshot.metadata.hasPendingWrites()) return@addSnapshotListener
+
+            repositoryScope.launch {
+                try {
+                    isApplyingCloudUpdate = true
+
+                    @Suppress("UNCHECKED_CAST")
+                    val cloudFavsList = snapshot.get("favorites") as? List<String>
+                    if (cloudFavsList != null) {
+                        val cloudFavSet = cloudFavsList.toSet()
+                        if (cloudFavSet != _favorites.value) {
+                            _favorites.value = cloudFavSet
+                            prefs.edit().putStringSet("favorites", cloudFavSet).apply()
+                            refreshDisplayedFavorites(cloudFavSet)
+                        }
+                    }
+
+                    val cloudHistoryJson = snapshot.getString("watchHistoryJson")
+                    if (!cloudHistoryJson.isNullOrBlank()) {
+                        val parsedHistory = parseHistoryJson(cloudHistoryJson)
+                        if (parsedHistory.isNotEmpty() && parsedHistory != _recentlyWatched.value) {
+                            _recentlyWatched.value = parsedHistory
+                            prefs.edit().putString("watch_history", cloudHistoryJson).apply()
+                        }
+                    }
+
+                    val cloudProgressJson = snapshot.getString("playbackProgressJson")
+                    if (!cloudProgressJson.isNullOrBlank()) {
+                        val cloudMap = parseProgressJson(cloudProgressJson)
+                        if (cloudMap.isNotEmpty()) {
+                            var changed = false
+                            for ((k, cloudInfo) in cloudMap) {
+                                val localInfo = watchProgressCache[k]
+                                if (localInfo == null || cloudInfo.updatedAt > localInfo.updatedAt) {
+                                    watchProgressCache[k] = cloudInfo
+                                    changed = true
+                                }
+                            }
+                            if (changed) {
+                                persistWatchProgressLocal()
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    isApplyingCloudUpdate = false
+                }
+            }
+        }
+
+        docRef.get().addOnSuccessListener { doc ->
+            if (!doc.exists()) {
+                pushFullStateToCloud()
+            }
+        }
+    }
+
+    private fun pushFullStateToCloud() {
+        if (isApplyingCloudUpdate) return
+        val db = firestore ?: return
+        val accountId = activeCloudAccountId ?: return
+
+        val payload = hashMapOf<String, Any>(
+            "favorites" to _favorites.value.toList(),
+            "watchHistoryJson" to serializeHistoryToJson(_recentlyWatched.value),
+            "playbackProgressJson" to serializeProgressToJson(),
+            "updatedAt" to System.currentTimeMillis()
+        )
+        db.collection("hypnostream_users")
+            .document(accountId)
+            .set(payload, SetOptions.merge())
+    }
+
+    private fun pushFavoritesToCloud(favs: Set<String>) {
+        if (isApplyingCloudUpdate) return
+        val db = firestore ?: return
+        val accountId = activeCloudAccountId ?: return
+
+        db.collection("hypnostream_users")
+            .document(accountId)
+            .set(
+                mapOf(
+                    "favorites" to favs.toList(),
+                    "updatedAt" to System.currentTimeMillis()
+                ),
+                SetOptions.merge()
+            )
+    }
+
+    private fun pushHistoryToCloud(historyList: List<IptvItem>) {
+        if (isApplyingCloudUpdate) return
+        val db = firestore ?: return
+        val accountId = activeCloudAccountId ?: return
+
+        db.collection("hypnostream_users")
+            .document(accountId)
+            .set(
+                mapOf(
+                    "watchHistoryJson" to serializeHistoryToJson(historyList),
+                    "updatedAt" to System.currentTimeMillis()
+                ),
+                SetOptions.merge()
+            )
+    }
+
+    private fun pushProgressToCloud() {
+        if (isApplyingCloudUpdate) return
+        val db = firestore ?: return
+        val accountId = activeCloudAccountId ?: return
+
+        db.collection("hypnostream_users")
+            .document(accountId)
+            .set(
+                mapOf(
+                    "playbackProgressJson" to serializeProgressToJson(),
+                    "updatedAt" to System.currentTimeMillis()
+                ),
+                SetOptions.merge()
+            )
+    }
+
+    private fun buildSmartEpisodeKey(item: IptvItem): String? {
+        if (item.type != IptvType.SERIES) return null
+        val baseTitle = (item.seriesTitle ?: item.name)
+            .substringBefore(" - S")
+            .substringBefore(" S0")
+            .substringBefore(" S1")
+            .substringBefore(" S2")
+            .substringBefore(" - ")
+            .trim()
+            .lowercase(Locale.US)
+        val s = item.seasonNumber ?: return null
+        val e = item.episodeNumber ?: return null
+        if (baseTitle.isBlank()) return null
+        return "SMART_EP::$baseTitle::S${s}E${e}"
+    }
+
+    fun savePlaybackProgress(item: IptvItem, positionMs: Long, durationMs: Long) {
+        if (item.type == IptvType.LIVE_TV || durationMs <= 10_000L) return
+
+        val key = "${item.type.name}::${item.id}"
+        val smartKey = buildSmartEpisodeKey(item)
+
+        if (positionMs >= (durationMs * 0.95).toLong()) {
+            watchProgressCache.remove(key)
+            if (smartKey != null) watchProgressCache.remove(smartKey)
+        } else if (positionMs > 5_000L) {
+            val entry = CloudResumeEntry(
+                itemId = item.id,
+                title = item.name,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                updatedAt = System.currentTimeMillis()
+            )
+            watchProgressCache[key] = entry
+            if (smartKey != null) {
+                watchProgressCache[smartKey] = entry
+            }
+        } else {
+            return
+        }
+
+        if (watchProgressCache.size > 200) {
+            var oldestKey: String? = null
+            var oldestTime = Long.MAX_VALUE
+            for ((entryKey, entryVal) in watchProgressCache) {
+                if (entryVal.updatedAt < oldestTime) {
+                    oldestTime = entryVal.updatedAt
+                    oldestKey = entryKey
+                }
+            }
+            if (oldestKey != null) watchProgressCache.remove(oldestKey)
+        }
+
+        persistWatchProgressLocal()
+        pushProgressToCloud()
+    }
+
+    fun getPlaybackProgress(item: IptvItem): CloudResumeEntry? {
+        val key = "${item.type.name}::${item.id}"
+        watchProgressCache[key]?.let { return it }
+        val smartKey = buildSmartEpisodeKey(item)
+        if (smartKey != null) {
+            return watchProgressCache[smartKey]
+        }
+        return null
+    }
+
+    private fun loadPersistedWatchProgress() {
+        val raw = prefs.getString("watch_progress_map", null) ?: return
+        watchProgressCache.clear()
+        watchProgressCache.putAll(parseProgressJson(raw))
+    }
+
+    private fun persistWatchProgressLocal() {
+        prefs.edit().putString("watch_progress_map", serializeProgressToJson()).apply()
+    }
+
+    private fun serializeProgressToJson(): String {
+        val root = JSONObject()
+        for ((key, info) in watchProgressCache) {
+            root.put(
+                key,
+                JSONObject().apply {
+                    put("itemId", info.itemId)
+                    put("title", info.title)
+                    put("positionMs", info.positionMs)
+                    put("durationMs", info.durationMs)
+                    put("updatedAt", info.updatedAt)
+                }
+            )
+        }
+        return root.toString()
+    }
+
+    private fun parseProgressJson(jsonStr: String): Map<String, CloudResumeEntry> {
+        return try {
+            val root = JSONObject(jsonStr)
+            val result = mutableMapOf<String, CloudResumeEntry>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val obj = root.optJSONObject(key) ?: continue
+                result[key] = CloudResumeEntry(
+                    itemId = obj.optString("itemId", key),
+                    title = obj.optString("title", ""),
+                    positionMs = obj.optLong("positionMs", 0L),
+                    durationMs = obj.optLong("durationMs", 0L),
+                    updatedAt = obj.optLong("updatedAt", 0L)
+                )
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun refreshDisplayedFavorites(favs: Set<String>) {
+        _displayedItems.value = _displayedItems.value.map {
+            val isFav = isItemFavorite(it.type, it.id, favs)
+            if (it.isFavorite != isFav) it.copy(isFavorite = isFav) else it
+        }
+    }
+
+    // ==================== END CLOUD SYNC ENGINE ====================
+
     // ==================== IMDB PARENTS GUIDE ENGINE ====================
 
     private fun extractCleanTitleAndYear(rawTitle: String, fallbackYear: String? = null): Pair<String, String?> {
@@ -231,3 +695,1181 @@
     }
 
     // ==================== END IMDB PARENTS GUIDE ENGINE ====================
+
+    private fun normalizeServerUrl(raw: String): String {
+        var clean = raw.trim().trimEnd('/')
+        if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true)) {
+            clean = "http://$clean"
+        }
+        return clean
+    }
+
+    private fun getCacheFile(sourceId: String): File {
+        val safeId = sourceId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        return File(appContext.filesDir, "hypnostream_catalog_$safeId.json.gz")
+    }
+
+    private fun saveCatalogCache(
+        sourceId: String,
+        liveList: List<IptvItem>,
+        movList: List<IptvItem>,
+        serList: List<IptvItem>
+    ) {
+        try {
+            val root = JSONObject()
+            fun serializeList(list: List<IptvItem>): JSONArray {
+                val arr = JSONArray()
+                for (item in list) {
+                    arr.put(
+                        JSONObject().apply {
+                            put("id", item.id)
+                            put("n", item.name)
+                            put("g", item.group)
+                            if (!item.logoUrl.isNullOrBlank()) put("l", item.logoUrl)
+                            put("u", item.streamUrl)
+                            if (!item.epgChannelId.isNullOrBlank()) put("epg", item.epgChannelId)
+                            if (!item.seriesTitle.isNullOrBlank()) put("st", item.seriesTitle)
+                            item.seasonNumber?.let { put("sn", it) }
+                            item.episodeNumber?.let { put("en", it) }
+                            if (!item.rating.isNullOrBlank()) put("r", item.rating)
+                        }
+                    )
+                }
+                return arr
+            }
+            root.put("live", serializeList(liveList))
+            root.put("movies", serializeList(movList))
+            root.put("series", serializeList(serList))
+
+            val tempFile = File(appContext.filesDir, "hypnostream_catalog_tmp.json.gz")
+            GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { out ->
+                out.write(root.toString().toByteArray(Charsets.UTF_8))
+            }
+            val targetFile = getCacheFile(sourceId)
+            if (targetFile.exists()) targetFile.delete()
+            tempFile.renameTo(targetFile)
+        } catch (_: Exception) {}
+    }
+
+    private fun loadCatalogCache(sourceId: String): Triple<List<IptvItem>, List<IptvItem>, List<IptvItem>>? {
+        val file = getCacheFile(sourceId)
+        if (!file.exists() || file.length() == 0L) return null
+        return try {
+            val jsonStr = GZIPInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
+                input.bufferedReader(Charsets.UTF_8).readText()
+            }
+            val root = JSONObject(jsonStr)
+            val favs = _favorites.value
+
+            fun deserializeList(arr: JSONArray?, type: IptvType): List<IptvItem> {
+                if (arr == null) return emptyList()
+                val result = ArrayList<IptvItem>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val id = obj.getString("id")
+                    result.add(
+                        IptvItem(
+                            id = id,
+                            name = obj.getString("n"),
+                            group = obj.optString("g", ""),
+                            logoUrl = obj.optString("l", "").ifBlank { null },
+                            streamUrl = obj.getString("u"),
+                            type = type,
+                            epgChannelId = obj.optString("epg", "").ifBlank { null },
+                            isFavorite = isItemFavorite(type, id, favs),
+                            seriesTitle = obj.optString("st", "").ifBlank { null },
+                            seasonNumber = if (obj.has("sn")) obj.optInt("sn") else null,
+                            episodeNumber = if (obj.has("en")) obj.optInt("en") else null,
+                            rating = obj.optString("r", "").ifBlank { null }
+                        )
+                    )
+                }
+                return result
+            }
+
+            val lives = deserializeList(root.optJSONArray("live"), IptvType.LIVE_TV)
+            val movs = deserializeList(root.optJSONArray("movies"), IptvType.MOVIE)
+            val sers = deserializeList(root.optJSONArray("series"), IptvType.SERIES)
+
+            if (lives.isEmpty() && movs.isEmpty() && sers.isEmpty()) null
+            else Triple(lives, movs, sers)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun triggerEpgSyncForXtream(serverUrl: String, username: String, password: String) {
+        repositoryScope.launch {
+            val epgUrl = EpgManager.buildXtreamEpgUrl(serverUrl, username, password)
+            EpgManager.loadEpgFromUrl(epgUrl)
+        }
+    }
+
+    private fun loadPersistedState() {
+        val favStrings = prefs.getStringSet("favorites", emptySet()) ?: emptySet()
+        _favorites.value = favStrings
+
+        loadPersistedHistory()
+        loadPersistedWatchProgress()
+
+        val sourcesJson = prefs.getString("saved_sources", null)
+        val loadedSources = mutableListOf<IptvSource>()
+        if (!sourcesJson.isNullOrEmpty()) {
+            try {
+                val array = JSONArray(sourcesJson)
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    loadedSources.add(
+                        IptvSource(
+                            id = obj.getString("id"),
+                            name = obj.getString("name"),
+                            type = SourceType.valueOf(obj.getString("type")),
+                            serverUrl = obj.optString("serverUrl", ""),
+                            username = obj.optString("username", ""),
+                            password = obj.optString("password", ""),
+                            m3uUrl = obj.optString("m3uUrl", ""),
+                            m3uContent = obj.optString("m3uContent", ""),
+                            isActive = obj.optBoolean("isActive", false),
+                            channelCount = obj.optInt("channelCount", 0),
+                            movieCount = obj.optInt("movieCount", 0),
+                            seriesCount = obj.optInt("seriesCount", 0),
+                            expirationDate = obj.optString("expirationDate", "").ifBlank { null },
+                            accountStatus = obj.optString("accountStatus", "").ifBlank { null },
+                            maxConnections = if (obj.has("maxConnections") && !obj.isNull("maxConnections")) obj.optInt("maxConnections") else null,
+                            activeConnections = if (obj.has("activeConnections") && !obj.isNull("activeConnections")) obj.optInt("activeConnections") else null
+                        )
+                    )
+                }
+            } catch (_: Exception) {}
+        }
+
+        if (loadedSources.isEmpty()) {
+            val demo = IptvSource(
+                id = "demo_source_default",
+                name = "HypnoStream Demo Showcase",
+                type = SourceType.DEMO,
+                isActive = true,
+                channelCount = DemoStreams.demoChannels.size,
+                movieCount = DemoStreams.demoMovies.size,
+                seriesCount = DemoStreams.demoSeries.size,
+                expirationDate = "Permanent Demo",
+                accountStatus = "Active"
+            )
+            loadedSources.add(demo)
+        }
+
+        _sources.value = loadedSources
+        val savedActiveId = prefs.getString("active_source_id", null)
+        val active = loadedSources.firstOrNull { it.id == savedActiveId }
+            ?: loadedSources.firstOrNull { it.isActive }
+            ?: loadedSources.first()
+        _activeSource.value = active
+        attachCloudSyncForSource(active)
+
+        when (active.type) {
+            SourceType.DEMO -> {
+                loadDemoContent(active)
+            }
+            SourceType.XTREAM_CODES -> {
+                triggerEpgSyncForXtream(active.serverUrl, active.username, active.password)
+                repositoryScope.launch {
+                    val cached = loadCatalogCache(active.id)
+                    if (cached != null) {
+                        val (lives, movs, sers) = cached
+                        indexStreams(lives, movs, sers)
+                        _statusMessage.value = if (isAr) {
+                            "تم تجهيز %,d قناة وفيلم ومسلسل...".format(lives.size + movs.size + sers.size)
+                        } else {
+                            "Ready! Loaded %,d channels, movies & series...".format(lives.size + movs.size + sers.size)
+                        }
+                        addOrUpdateXtreamSource(
+                            name = active.name,
+                            serverUrl = active.serverUrl,
+                            username = active.username,
+                            password = active.password,
+                            isBackgroundRefresh = true
+                        )
+                    } else {
+                        addOrUpdateXtreamSource(
+                            name = active.name,
+                            serverUrl = active.serverUrl,
+                            username = active.username,
+                            password = active.password,
+                            isBackgroundRefresh = false
+                        )
+                    }
+                }
+            }
+            SourceType.M3U_URL -> {
+                repositoryScope.launch {
+                    val cached = loadCatalogCache(active.id)
+                    if (cached != null) {
+                        val (lives, movs, sers) = cached
+                        indexStreams(lives, movs, sers)
+                        _statusMessage.value = if (isAr) {
+                            "تم تجهيز %,d قناة وفيلم ومسلسل...".format(lives.size + movs.size + sers.size)
+                        } else {
+                            "Ready! Loaded %,d channels, movies & series...".format(lives.size + movs.size + sers.size)
+                        }
+                        addOrUpdateM3uSource(
+                            name = active.name,
+                            m3uUrl = active.m3uUrl,
+                            isBackgroundRefresh = true
+                        )
+                    } else {
+                        addOrUpdateM3uSource(
+                            name = active.name,
+                            m3uUrl = active.m3uUrl,
+                            isBackgroundRefresh = false
+                        )
+                    }
+                }
+            }
+            SourceType.M3U_TEXT -> {
+                repositoryScope.launch {
+                    addOrUpdateM3uSource(
+                        name = active.name,
+                        m3uUrl = "",
+                        rawContent = active.m3uContent
+                    )
+                }
+            }
+        }
+    }
+
+    private fun parseHistoryJson(historyJson: String): List<IptvItem> {
+        return try {
+            val array = JSONArray(historyJson)
+            val list = mutableListOf<IptvItem>()
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                val typeStr = obj.optString("type", IptvType.LIVE_TV.name)
+                val type = try { IptvType.valueOf(typeStr) } catch (_: Exception) { IptvType.LIVE_TV }
+                if (type == IptvType.LIVE_TV) continue
+                list.add(
+                    IptvItem(
+                        id = obj.getString("id"),
+                        name = obj.getString("name"),
+                        group = obj.optString("group", ""),
+                        logoUrl = obj.optString("logoUrl", "").ifBlank { null },
+                        streamUrl = obj.getString("streamUrl"),
+                        type = type,
+                        seriesTitle = obj.optString("seriesTitle", "").ifBlank { null },
+                        seasonNumber = if (obj.has("seasonNumber")) obj.optInt("seasonNumber") else null,
+                        episodeNumber = if (obj.has("episodeNumber")) obj.optInt("episodeNumber") else null,
+                        rating = obj.optString("rating", "").ifBlank { null }
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun serializeHistoryToJson(items: List<IptvItem>): String {
+        val array = JSONArray()
+        for (item in items) {
+            if (item.type == IptvType.LIVE_TV) continue
+            val obj = JSONObject().apply {
+                put("id", item.id)
+                put("name", item.name)
+                put("group", item.group)
+                put("logoUrl", item.logoUrl ?: "")
+                put("streamUrl", item.streamUrl)
+                put("type", item.type.name)
+                put("seriesTitle", item.seriesTitle ?: "")
+                item.seasonNumber?.let { put("seasonNumber", it) }
+                item.episodeNumber?.let { put("episodeNumber", it) }
+                put("rating", item.rating ?: "")
+            }
+            array.put(obj)
+        }
+        return array.toString()
+    }
+
+    private fun loadPersistedHistory() {
+        val historyJson = prefs.getString("watch_history", null) ?: return
+        _recentlyWatched.value = parseHistoryJson(historyJson)
+    }
+
+    private fun persistHistory() {
+        val serialized = serializeHistoryToJson(_recentlyWatched.value)
+        prefs.edit().putString("watch_history", serialized).apply()
+        pushHistoryToCloud(_recentlyWatched.value)
+    }
+
+    private fun persistSources() {
+        val array = JSONArray()
+        for (source in _sources.value) {
+            val obj = JSONObject().apply {
+                put("id", source.id)
+                put("name", source.name)
+                put("type", source.type.name)
+                put("serverUrl", source.serverUrl)
+                put("username", source.username)
+                put("password", source.password)
+                put("m3uUrl", source.m3uUrl)
+                put("m3uContent", source.m3uContent)
+                put("isActive", source.isActive)
+                put("channelCount", source.channelCount)
+                put("movieCount", source.movieCount)
+                put("seriesCount", source.seriesCount)
+                put("expirationDate", source.expirationDate ?: "")
+                put("accountStatus", source.accountStatus ?: "")
+                source.maxConnections?.let { put("maxConnections", it) }
+                source.activeConnections?.let { put("activeConnections", it) }
+            }
+            array.put(obj)
+        }
+        prefs.edit().putString("saved_sources", array.toString()).apply()
+    }
+
+    fun toggleFavorite(itemId: String, type: IptvType? = null) {
+        val resolvedType = type ?: when {
+            allLiveList.any { it.id == itemId } -> IptvType.LIVE_TV
+            allMoviesList.any { it.id == itemId } -> IptvType.MOVIE
+            allSeriesList.any { it.id == itemId } -> IptvType.SERIES
+            else -> IptvType.LIVE_TV
+        }
+        val scopedKey = favKey(resolvedType, itemId)
+        val current = _favorites.value.toMutableSet()
+        val nowFav = if (current.contains(scopedKey)) {
+            current.remove(scopedKey)
+            current.remove(itemId)
+            false
+        } else {
+            current.add(scopedKey)
+            current.remove(itemId)
+            true
+        }
+        _favorites.value = current
+        prefs.edit().putStringSet("favorites", current).apply()
+        pushFavoritesToCloud(current)
+
+        _displayedItems.value = _displayedItems.value.map {
+            if (it.id == itemId && it.type == resolvedType) it.copy(isFavorite = nowFav) else it
+        }
+    }
+
+    fun toggleFavorite(item: IptvItem) {
+        toggleFavorite(item.id, item.type)
+    }
+
+    fun recordRecentlyWatched(item: IptvItem, parentSeries: IptvItem? = null) {
+        if (item.type == IptvType.LIVE_TV) return
+        val current = _recentlyWatched.value.toMutableList()
+
+        if (item.type == IptvType.SERIES) {
+            val baseSeriesTitle = (parentSeries?.name ?: item.seriesTitle ?: item.name)
+                .substringBefore(" - S")
+                .substringBefore(" S0")
+                .substringBefore(" S1")
+                .substringBefore(" S2")
+                .substringBefore(" - ")
+                .trim()
+
+            val exactCatalogSeries = parentSeries
+                ?: allSeriesList.firstOrNull { it.id == item.id }
+                ?: allSeriesList.firstOrNull {
+                    (it.name.equals(baseSeriesTitle, ignoreCase = true) ||
+                     (!it.seriesTitle.isNullOrBlank() && it.seriesTitle.equals(baseSeriesTitle, ignoreCase = true))) &&
+                    it.group.equals(item.group, ignoreCase = true)
+                }
+                ?: allSeriesList.firstOrNull {
+                    it.name.equals(baseSeriesTitle, ignoreCase = true) ||
+                    (!it.seriesTitle.isNullOrBlank() && it.seriesTitle.equals(baseSeriesTitle, ignoreCase = true))
+                }
+
+            val resolvedSeriesId = exactCatalogSeries?.id ?: item.id
+            val resolvedGroup = exactCatalogSeries?.group?.takeIf {
+                it.isNotBlank() && !it.startsWith("Season", true) && !it.startsWith("الموسم")
+            } ?: item.group.takeIf {
+                it.isNotBlank() && !it.startsWith("Season", true) && !it.startsWith("الموسم")
+            } ?: if (isAr) "مسلسل" else "TV Series"
+
+            current.removeAll { existing ->
+                existing.type == IptvType.SERIES && (
+                    existing.id == resolvedSeriesId ||
+                    existing.id == item.id
+                )
+            }
+
+            val episodeTag = if (item.seasonNumber != null && item.episodeNumber != null) {
+                if (isAr) " • م${item.seasonNumber} ح${item.episodeNumber}" else " • S${item.seasonNumber}E${item.episodeNumber}"
+            } else ""
+
+            val seriesCardItem = (exactCatalogSeries ?: item).copy(
+                id = resolvedSeriesId,
+                name = exactCatalogSeries?.name ?: baseSeriesTitle,
+                seriesTitle = exactCatalogSeries?.seriesTitle ?: baseSeriesTitle,
+                logoUrl = exactCatalogSeries?.logoUrl?.takeIf { it.isNotBlank() } ?: item.logoUrl,
+                streamUrl = item.streamUrl,
+                seasonNumber = item.seasonNumber,
+                episodeNumber = item.episodeNumber,
+                type = IptvType.SERIES,
+                group = "$resolvedGroup$episodeTag"
+            )
+            current.add(0, seriesCardItem)
+        } else {
+            val catalogMovie = allMoviesList.firstOrNull {
+                it.id == item.id || it.streamUrl == item.streamUrl
+            }
+            val movieCardItem = (catalogMovie ?: item).copy(
+                logoUrl = catalogMovie?.logoUrl?.takeIf { it.isNotBlank() } ?: item.logoUrl
+            )
+            current.removeAll { it.id == item.id || it.streamUrl == item.streamUrl }
+            current.add(0, movieCardItem)
+        }
+
+        if (current.size > 100) {
+            current.removeAt(current.lastIndex)
+        }
+        _recentlyWatched.value = current
+        persistHistory()
+    }
+
+    fun removeFromHistory(itemId: String) {
+        _recentlyWatched.value = _recentlyWatched.value.filterNot { it.id == itemId }
+        persistHistory()
+    }
+
+    fun clearHistory() {
+        _recentlyWatched.value = emptyList()
+        prefs.edit().remove("watch_history").apply()
+        pushHistoryToCloud(emptyList())
+    }
+
+    fun loadDemoContent(source: IptvSource? = null) {
+        val currentFavs = _favorites.value
+        val lives = DemoStreams.demoChannels.map { it.copy(isFavorite = isItemFavorite(IptvType.LIVE_TV, it.id, currentFavs)) }
+        val movs = DemoStreams.demoMovies.map { it.copy(isFavorite = isItemFavorite(IptvType.MOVIE, it.id, currentFavs)) }
+        val sers = DemoStreams.demoSeries.map { it.copy(isFavorite = isItemFavorite(IptvType.SERIES, it.id, currentFavs)) }
+
+        indexStreams(lives, movs, sers)
+
+        val targetSource = source ?: _sources.value.firstOrNull { it.type == SourceType.DEMO }
+        targetSource?.let {
+            val updated = it.copy(
+                isActive = true,
+                channelCount = lives.size,
+                movieCount = movs.size,
+                seriesCount = sers.size,
+                accountStatus = "Active",
+                statusText = if (isAr) "نشط" else "Active"
+            )
+            updateActiveSource(updated)
+        }
+        _statusMessage.value = if (isAr) "تم تشغيل القنوات التجريبية" else "Demo streams ready"
+    }
+
+    @Synchronized
+    private fun indexStreams(
+        liveList: List<IptvItem>,
+        movList: List<IptvItem>,
+        serList: List<IptvItem>
+    ) {
+        liveStreamsByCategory.clear()
+        movieStreamsByCategory.clear()
+        seriesStreamsByCategory.clear()
+        allLiveList.clear()
+        allMoviesList.clear()
+        allSeriesList.clear()
+
+        allLiveList.addAll(liveList)
+        allMoviesList.addAll(movList)
+        allSeriesList.addAll(serList)
+
+        for (item in liveList) {
+            liveStreamsByCategory.getOrPut(item.group) { ArrayList() }.add(item)
+        }
+        for (item in movList) {
+            movieStreamsByCategory.getOrPut(item.group) { ArrayList() }.add(item)
+        }
+        for (item in serList) {
+            seriesStreamsByCategory.getOrPut(item.group) { ArrayList() }.add(item)
+        }
+
+        _totalLiveCount.value = liveList.size
+        _totalMoviesCount.value = movList.size
+        _totalSeriesCount.value = serList.size
+
+        _liveCategories.value = liveStreamsByCategory.map { (cat, items) ->
+            CategoryInfo(id = "cat_live_$cat", name = cat, itemCount = items.size, type = IptvType.LIVE_TV)
+        }.sortedByDescending { it.itemCount }
+
+        _movieCategories.value = movieStreamsByCategory.map { (cat, items) ->
+            CategoryInfo(id = "cat_mov_$cat", name = cat, itemCount = items.size, type = IptvType.MOVIE)
+        }.sortedByDescending { it.itemCount }
+
+        _seriesCategories.value = seriesStreamsByCategory.map { (cat, items) ->
+            CategoryInfo(id = "cat_ser_$cat", name = cat, itemCount = items.size, type = IptvType.SERIES)
+        }.sortedByDescending { it.itemCount }
+
+        val initialBatch = liveList.take(100)
+        _displayedItems.value = initialBatch
+    }
+
+    fun queryStreams(
+        type: IptvType,
+        category: String,
+        query: String,
+        page: Int = 0,
+        pageSize: Int = 100
+    ): List<IptvItem> {
+        val categoryMap = when (type) {
+            IptvType.LIVE_TV -> liveStreamsByCategory
+            IptvType.MOVIE -> movieStreamsByCategory
+            IptvType.SERIES -> seriesStreamsByCategory
+        }
+
+        val favs = _favorites.value
+        val sourceItems: Sequence<IptvItem> = when {
+            category.equals("Favorites", ignoreCase = true) || category == "المفضلة" -> {
+                val fullList = when (type) {
+                    IptvType.LIVE_TV -> allLiveList
+                    IptvType.MOVIE -> allMoviesList
+                    IptvType.SERIES -> allSeriesList
+                }
+                fullList.asSequence().filter { isItemFavorite(type, it.id, favs) }
+            }
+            category.equals("All", ignoreCase = true) || category == "الكل" -> {
+                val fullList = when (type) {
+                    IptvType.LIVE_TV -> allLiveList
+                    IptvType.MOVIE -> allMoviesList
+                    IptvType.SERIES -> allSeriesList
+                }
+                fullList.asSequence()
+            }
+            else -> {
+                (categoryMap[category] ?: emptyList()).asSequence()
+            }
+        }
+
+        val filtered = if (query.isBlank()) {
+            sourceItems
+        } else {
+            sourceItems.filter { item ->
+                item.name.contains(query, ignoreCase = true) ||
+                item.group.contains(query, ignoreCase = true) ||
+                (item.seriesTitle?.contains(query, ignoreCase = true) == true)
+            }
+        }
+
+        val offset = page * pageSize
+        return filtered.drop(offset).take(pageSize).map {
+            val isFav = isItemFavorite(type, it.id, favs)
+            if (it.isFavorite != isFav) it.copy(isFavorite = isFav) else it
+        }.toList()
+    }
+
+    private fun downloadM3uStream(url: String, silent: Boolean = false): List<IptvItem> {
+        var attempts = 0
+        var lastException: Exception? = null
+
+        while (attempts < 4) {
+            attempts++
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "IPTVSmartersPlayer")
+                    .header("Accept", "*/*")
+                    .build()
+
+                val resp = httpClient.newCall(req).execute()
+                if (!resp.isSuccessful) {
+                    resp.close()
+                    throw Exception("HTTP ${resp.code}: Failed to download playlist")
+                }
+
+                val body = resp.body ?: throw Exception("Empty playlist stream")
+                val bufferedReader = body.byteStream().bufferedReader(Charsets.UTF_8)
+
+                bufferedReader.mark(8192)
+                val firstLine = bufferedReader.readLine().orEmpty()
+                bufferedReader.reset()
+                EpgManager.extractM3uEpgUrl(firstLine)?.let { extractedEpgUrl ->
+                    repositoryScope.launch {
+                        EpgManager.loadEpgFromUrl(extractedEpgUrl)
+                    }
+                }
+
+                return M3uParser.parseStream(bufferedReader) { progress ->
+                    if (!silent) {
+                        _statusMessage.value = if (isAr) {
+                            "جاري تحميل القنوات... تم العثور على %,d".format(progress.totalCount)
+                        } else {
+                            "Loading streams... %,d found".format(progress.totalCount)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                lastException = e
+                if (attempts < 4) {
+                    if (!silent) {
+                        _statusMessage.value = if (isAr) {
+                            "إعادة محاولة الاتصال ($attempts من 4)..."
+                        } else {
+                            "Retrying connection ($attempts of 4)..."
+                        }
+                    }
+                    try {
+                        Thread.sleep(2000)
+                    } catch (_: InterruptedException) {}
+                }
+            }
+        }
+        throw lastException ?: Exception("Failed to load stream after 4 attempts")
+    }
+
+    suspend fun addOrUpdateXtreamSource(
+        name: String,
+        serverUrl: String,
+        username: String,
+        password: String,
+        isBackgroundRefresh: Boolean = false
+    ): Result<IptvSource> = withContext(Dispatchers.IO) {
+        if (!isBackgroundRefresh) {
+            _isLoading.value = true
+        }
+        val cleanUrl = normalizeServerUrl(serverUrl)
+        val cleanUser = username.trim()
+        val cleanPass = password.trim()
+
+        triggerEpgSyncForXtream(cleanUrl, cleanUser, cleanPass)
+
+        if (!isBackgroundRefresh) {
+            _statusMessage.value = if (isAr) "جاري الاتصال بسيرفر Xtream..." else "Connecting to Xtream Codes server..."
+        }
+
+        try {
+            var authResult = xtreamClient.authenticateAndLoad(cleanUrl, cleanUser, cleanPass)
+            if (!authResult.isSuccess && cleanUrl.endsWith(":80")) {
+                val altUrl = cleanUrl.removeSuffix(":80")
+                authResult = xtreamClient.authenticateAndLoad(altUrl, cleanUser, cleanPass)
+            }
+
+            val items: List<IptvItem>
+            val expDate: String?
+            val accStatus: String?
+            val maxCons: Int?
+            val activeCons: Int?
+
+            if (authResult.isSuccess && authResult.items.isNotEmpty()) {
+                items = authResult.items
+                expDate = authResult.expirationDate
+                accStatus = authResult.status.ifBlank { "Active" }
+                maxCons = authResult.maxConnections
+                activeCons = authResult.activeConnections
+            } else {
+                if (!isBackgroundRefresh) {
+                    _statusMessage.value = if (isAr) {
+                        "جاري التحميل عبر رابط Xtream المباشر..."
+                    } else {
+                        "Loading Xtream playlist via direct stream..."
+                    }
+                }
+                val fallbackUrls = buildList {
+                    add("$cleanUrl/get.php?username=$cleanUser&password=$cleanPass&type=m3u_plus&output=ts")
+                    if (cleanUrl.endsWith(":80")) {
+                        val noPort = cleanUrl.removeSuffix(":80")
+                        add("$noPort/get.php?username=$cleanUser&password=$cleanPass&type=m3u_plus&output=ts")
+                    }
+                }
+
+                var loadedFallback: List<IptvItem> = emptyList()
+                for (fbUrl in fallbackUrls) {
+                    try {
+                        loadedFallback = downloadM3uStream(fbUrl, silent = isBackgroundRefresh)
+                        if (loadedFallback.isNotEmpty()) break
+                    } catch (_: Exception) {}
+                }
+
+                if (loadedFallback.isEmpty()) {
+                    if (!isBackgroundRefresh) {
+                        _isLoading.value = false
+                        val err = if (isAr) {
+                            "فشل تسجيل الدخول إلى سيرفر Xtream. تأكد من الرابط واسم المستخدم وكلمة المرور."
+                        } else {
+                            authResult.serverMessage ?: "Authentication failed on Xtream Codes server."
+                        }
+                        _statusMessage.value = err
+                    }
+                    return@withContext Result.failure(Exception("Xtream sync returned empty"))
+                }
+                items = loadedFallback
+                expDate = null
+                accStatus = "Active"
+                maxCons = null
+                activeCons = null
+            }
+
+            val live = items.filter { it.type == IptvType.LIVE_TV }
+            val movs = items.filter { it.type == IptvType.MOVIE }
+            val sers = items.filter { it.type == IptvType.SERIES }
+
+            val existing = _sources.value.firstOrNull {
+                it.type == SourceType.XTREAM_CODES &&
+                normalizeServerUrl(it.serverUrl).equals(cleanUrl, ignoreCase = true) &&
+                it.username.trim().equals(cleanUser, ignoreCase = true)
+            }
+            val sourceId = existing?.id ?: UUID.randomUUID().toString()
+
+            val source = IptvSource(
+                id = sourceId,
+                name = name.trim().ifBlank { existing?.name ?: "Xtream ($cleanUser)" },
+                type = SourceType.XTREAM_CODES,
+                serverUrl = cleanUrl,
+                username = cleanUser,
+                password = cleanPass,
+                isActive = true,
+                channelCount = live.size,
+                movieCount = movs.size,
+                seriesCount = sers.size,
+                expirationDate = expDate ?: existing?.expirationDate,
+                accountStatus = accStatus ?: existing?.accountStatus,
+                maxConnections = maxCons ?: existing?.maxConnections,
+                activeConnections = activeCons ?: existing?.activeConnections,
+                statusText = if (isAr) {
+                    "متصل (%,d عنصر)".format(live.size + movs.size + sers.size)
+                } else {
+                    "Connected (${live.size + movs.size + sers.size} items)"
+                }
+            )
+
+            saveCatalogCache(sourceId, live, movs, sers)
+
+            if (!isBackgroundRefresh || _activeSource.value?.id == sourceId) {
+                indexStreams(live, movs, sers)
+                updateActiveSource(source)
+            }
+
+            if (!isBackgroundRefresh) {
+                _isLoading.value = false
+            }
+            _statusMessage.value = if (isAr) {
+                "تم التحديث! %,d قناة، %,d فيلم، %,d مسلسل.".format(live.size, movs.size, sers.size)
+            } else {
+                "Updated! Loaded %,d channels, %,d movies, %,d series.".format(live.size, movs.size, sers.size)
+            }
+            Result.success(source)
+        } catch (e: Exception) {
+            if (!isBackgroundRefresh) {
+                _isLoading.value = false
+                _statusMessage.value = if (isAr) "خطأ: ${e.localizedMessage}" else "Error: ${e.localizedMessage}"
+            }
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addOrUpdateM3uSource(
+        name: String,
+        m3uUrl: String,
+        rawContent: String = "",
+        isBackgroundRefresh: Boolean = false
+    ): Result<IptvSource> = withContext(Dispatchers.IO) {
+        if (!isBackgroundRefresh) {
+            _isLoading.value = true
+        }
+        val cleanM3uUrl = m3uUrl.trim()
+
+        if (cleanM3uUrl.isNotBlank()) {
+            val detected = XtreamUrlDetector.detect(cleanM3uUrl)
+            if (detected != null) {
+                if (!isBackgroundRefresh) {
+                    _statusMessage.value = if (isAr) {
+                        "تم اكتشاف اشتراك Xtream (${detected.username}). جاري التحميل السريع..."
+                    } else {
+                        "Detected Xtream Codes IPTV provider (${detected.username}). Loading via fast API..."
+                    }
+                }
+                return@withContext addOrUpdateXtreamSource(
+                    name = name.ifBlank { "Xtream (${detected.username})" },
+                    serverUrl = detected.serverUrl,
+                    username = detected.username,
+                    password = detected.password,
+                    isBackgroundRefresh = isBackgroundRefresh
+                )
+            }
+        }
+
+        if (!isBackgroundRefresh) {
+            _statusMessage.value = if (isAr) "جاري تحميل وقراءة ملف M3U..." else "Streaming & parsing M3U playlist..."
+        }
+
+        try {
+            val items: List<IptvItem> = if (cleanM3uUrl.isNotBlank()) {
+                downloadM3uStream(cleanM3uUrl, silent = isBackgroundRefresh)
+            } else {
+                if (rawContent.isBlank() || !rawContent.contains("#EXTM3U", ignoreCase = true)) {
+                    throw Exception(if (isAr) "ملف M3U غير صالح" else "Invalid M3U playlist (missing #EXTM3U header)")
+                }
+                val firstLine = rawContent.lineSequence().firstOrNull().orEmpty()
+                EpgManager.extractM3uEpgUrl(firstLine)?.let { extractedEpgUrl ->
+                    repositoryScope.launch {
+                        EpgManager.loadEpgFromUrl(extractedEpgUrl)
+                    }
+                }
+                M3uParser.parse(rawContent)
+            }
+
+            if (items.isEmpty()) {
+                throw Exception(if (isAr) "لم يتم العثور على قنوات في هذا الرابط" else "No playable streams found in M3U playlist")
+            }
+
+            val live = items.filter { it.type == IptvType.LIVE_TV }
+            val movs = items.filter { it.type == IptvType.MOVIE }
+            val sers = items.filter { it.type == IptvType.SERIES }
+
+            val existing = if (cleanM3uUrl.isNotBlank()) {
+                _sources.value.firstOrNull {
+                    it.type == SourceType.M3U_URL &&
+                    it.m3uUrl.trim().equals(cleanM3uUrl, ignoreCase = true)
+                }
+            } else null
+            val sourceId = existing?.id ?: UUID.randomUUID().toString()
+
+            val source = IptvSource(
+                id = sourceId,
+                name = name.trim().ifBlank { existing?.name ?: if (cleanM3uUrl.isNotBlank()) "M3U (${cleanM3uUrl.take(25)}...)" else "Custom M3U" },
+                type = if (cleanM3uUrl.isNotBlank()) SourceType.M3U_URL else SourceType.M3U_TEXT,
+                m3uUrl = cleanM3uUrl,
+                m3uContent = if (cleanM3uUrl.isBlank()) rawContent else "",
+                isActive = true,
+                channelCount = live.size,
+                movieCount = movs.size,
+                seriesCount = sers.size,
+                accountStatus = "Active",
+                statusText = if (isAr) "نشط (%,d قناة)".format(items.size) else "Active (%,d streams)".format(items.size)
+            )
+
+            saveCatalogCache(sourceId, live, movs, sers)
+
+            if (!isBackgroundRefresh || _activeSource.value?.id == sourceId) {
+                indexStreams(live, movs, sers)
+                updateActiveSource(source)
+            }
+
+            if (!isBackgroundRefresh) {
+                _isLoading.value = false
+            }
+            _statusMessage.value = if (isAr) {
+                "تم التحديث! القنوات: %,d | الأفلام: %,d | المسلسلات: %,d".format(live.size, movs.size, sers.size)
+            } else {
+                "Updated! Found %,d streams (Live: %,d | Movies: %,d | Series: %,d)".format(
+                    items.size, live.size, movs.size, sers.size
+                )
+            }
+            Result.success(source)
+        } catch (e: Exception) {
+            if (!isBackgroundRefresh) {
+                _isLoading.value = false
+                _statusMessage.value = if (isAr) "خطأ M3U: ${e.localizedMessage}" else "M3U Error: ${e.localizedMessage}"
+            }
+            Result.failure(e)
+        }
+    }
+
+    private fun updateActiveSource(source: IptvSource) {
+        val current = _sources.value.toMutableList()
+        val index = current.indexOfFirst {
+            it.id == source.id ||
+            (it.type == SourceType.XTREAM_CODES && source.type == SourceType.XTREAM_CODES &&
+             normalizeServerUrl(it.serverUrl).equals(normalizeServerUrl(source.serverUrl), ignoreCase = true) &&
+             it.username.trim().equals(source.username.trim(), ignoreCase = true)) ||
+            (it.type == SourceType.M3U_URL && source.type == SourceType.M3U_URL &&
+             source.m3uUrl.isNotBlank() && it.m3uUrl.trim().equals(source.m3uUrl.trim(), ignoreCase = true))
+        }
+        val updatedSource = source.copy(isActive = true)
+        val updatedList = current.map { it.copy(isActive = false) }.toMutableList()
+        if (index >= 0) {
+            updatedList[index] = updatedSource
+        } else {
+            updatedList.add(updatedSource)
+        }
+        _sources.value = updatedList
+        _activeSource.value = updatedSource
+        prefs.edit().putString("active_source_id", updatedSource.id).apply()
+        persistSources()
+        attachCloudSyncForSource(updatedSource)
+    }
+
+    suspend fun getSeriesDetails(seriesItem: IptvItem): Result<SeriesDetails> = withContext(Dispatchers.IO) {
+        val active = _activeSource.value
+        if (active != null && active.type == SourceType.XTREAM_CODES) {
+            val rawSeriesId = seriesItem.id.removePrefix("xtream_series_")
+            val details = xtreamClient.getSeriesInfo(
+                serverUrl = active.serverUrl,
+                username = active.username,
+                password = active.password,
+                seriesId = rawSeriesId
+            )
+            if (details != null && details.seasons.isNotEmpty()) {
+                val pg = fetchImdbParentsGuide(
+                    rawTitle = details.title.ifBlank { seriesItem.name },
+                    releaseDate = details.releaseDate,
+                    serverAgeRating = details.parentsGuide?.ageRating,
+                    isSeries = true
+                )
+                return@withContext Result.success(details.copy(parentsGuide = pg))
+            }
+        }
+
+        val targetTitle = seriesItem.seriesTitle ?: seriesItem.name
+        val relatedEpisodes = allSeriesList.filter {
+            it.seriesTitle?.equals(targetTitle, ignoreCase = true) == true ||
+            it.name.contains(targetTitle, ignoreCase = true)
+        }
+
+        val seasonMap = mutableMapOf<Int, MutableList<SeriesEpisode>>()
+        val itemsToProcess = if (relatedEpisodes.isNotEmpty()) relatedEpisodes else listOf(seriesItem)
+
+        for (item in itemsToProcess) {
+            val seasonNum = item.seasonNumber ?: 1
+            val epNum = item.episodeNumber ?: (seasonMap[seasonNum]?.size ?: 0) + 1
+            val epList = seasonMap.getOrPut(seasonNum) { mutableListOf() }
+            val epTitle = item.name.substringAfter("-").substringAfter(":").trim().ifEmpty { item.name }
+            epList.add(
+                SeriesEpisode(
+                    id = item.id,
+                    seriesId = seriesItem.id,
+                    seasonNumber = seasonNum,
+                    episodeNumber = epNum,
+                    title = epTitle,
+                    streamUrl = item.streamUrl,
+                    containerExtension = "mp4",
+                    coverUrl = item.logoUrl,
+                    plot = if (isAr) "الحلقة $epNum: $epTitle" else "Episode $epNum: $epTitle",
+                    rating = item.rating
+                )
+            )
+        }
+
+        val seasons = seasonMap.entries.sortedBy { it.key }.map { (sNum, eps) ->
+            SeriesSeason(
+                seasonNumber = sNum,
+                name = if (isAr) "الموسم $sNum" else "Season $sNum",
+                episodes = eps.sortedBy { it.episodeNumber }
+            )
+        }
+
+        val pg = fetchImdbParentsGuide(
+            rawTitle = targetTitle,
+            releaseDate = null,
+            serverAgeRating = null,
+            isSeries = true
+        )
+
+        Result.success(
+            SeriesDetails(
+                seriesId = seriesItem.id,
+                title = targetTitle,
+                coverUrl = seriesItem.logoUrl,
+                backdropUrl = seriesItem.logoUrl,
+                plot = if (isAr) "تصفح المواسم والحلقات لمسلسل $targetTitle" else "Stream seasons and episodes for $targetTitle.",
+                rating = seriesItem.rating,
+                seasons = seasons,
+                parentsGuide = pg
+            )
+        )
+    }
+
+    suspend fun getMovieDetails(movieItem: IptvItem): MovieDetailsInfo = withContext(Dispatchers.IO) {
+        val active = _activeSource.value
+        var resolvedTitle = movieItem.name
+        var resolvedCover = movieItem.logoUrl
+        var resolvedBackdrop = movieItem.logoUrl
+        var resolvedPlot: String? = null
+        var resolvedCast: String? = null
+        var resolvedDirector: String? = null
+        var resolvedGenre: String? = movieItem.group
+        var resolvedReleaseDate: String? = null
+        var resolvedDuration: String? = null
+        var resolvedRating: String? = movieItem.rating
+        var serverMpaaRating: String? = null
+
+        if (active != null && active.type == SourceType.XTREAM_CODES) {
+            try {
+                val rawVodId = movieItem.id
+                    .removePrefix("xtream_movie_")
+                    .removePrefix("xtream_vod_")
+                    .substringBefore(".")
+                    .trim()
+
+                val baseUrl = normalizeServerUrl(active.serverUrl)
+                val url = "$baseUrl/player_api.php?username=${active.username.trim()}&password=${active.password.trim()}&action=get_vod_info&vod_id=$rawVodId"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "IPTVSmartersPlayer")
+                    .build()
+
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        if (body.isNotBlank()) {
+                            val root = JSONObject(body)
+                            val info = root.optJSONObject("info")
+                            val movieData = root.optJSONObject("movie_data")
+
+                            if (info != null) {
+                                var backdrop: String? = null
+                                val backdropArr = info.optJSONArray("backdrop_path")
+                                if (backdropArr != null && backdropArr.length() > 0) {
+                                    backdrop = backdropArr.optString(0).takeIf { it.isNotBlank() }
+                                } else {
+                                    backdrop = info.optString("backdrop_path", "").takeIf { it.isNotBlank() && it != "null" }
+                                }
+
+                                val cover = info.optString("movie_image", "")
+                                    .ifBlank { info.optString("cover_big", "") }
+                                    .ifBlank { movieItem.logoUrl ?: "" }
+                                    .ifBlank { null }
+
+                                resolvedTitle = movieData?.optString("name", "")?.ifBlank { null }
+                                    ?: info.optString("name", "").ifBlank { movieItem.name }
+                                resolvedCover = cover
+                                resolvedBackdrop = backdrop ?: cover
+                                resolvedPlot = info.optString("plot", "")
+                                    .ifBlank { info.optString("description", "") }
+                                    .ifBlank { null }
+                                resolvedCast = info.optString("cast", "")
+                                    .ifBlank { info.optString("actors", "") }
+                                    .ifBlank { null }
+                                resolvedDirector = info.optString("director", "").ifBlank { null }
+                                resolvedGenre = info.optString("genre", "").ifBlank { movieItem.group }
+                                resolvedReleaseDate = info.optString("releasedate", "")
+                                    .ifBlank { info.optString("releaseDate", "") }
+                                    .ifBlank { null }
+                                resolvedDuration = info.optString("duration", "").ifBlank { null }
+                                resolvedRating = info.optString("rating", "").ifBlank { movieItem.rating }
+                                serverMpaaRating = info.optString("mpaa_rating", "")
+                                    .ifBlank { info.optString("age", "") }
+                                    .ifBlank { info.optString("rating_mpaa", "") }
+                                    .ifBlank { null }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        val parentsGuide = fetchImdbParentsGuide(
+            rawTitle = resolvedTitle,
+            releaseDate = resolvedReleaseDate,
+            serverAgeRating = serverMpaaRating,
+            isSeries = false
+        )
+
+        MovieDetailsInfo(
+            movieId = movieItem.id,
+            title = resolvedTitle,
+            coverUrl = resolvedCover,
+            backdropUrl = resolvedBackdrop,
+            plot = resolvedPlot,
+            cast = resolvedCast,
+            director = resolvedDirector,
+            genre = resolvedGenre,
+            releaseDate = resolvedReleaseDate,
+            duration = resolvedDuration,
+            rating = resolvedRating,
+            parentsGuide = parentsGuide
+        )
+    }
+
+    suspend fun switchSource(source: IptvSource, forceRefresh: Boolean = false) {
+        if (forceRefresh) {
+            try {
+                val cacheFile = getCacheFile(source.id)
+                if (cacheFile.exists()) cacheFile.delete()
+            } catch (_: Exception) {}
+        } else {
+            val cached = loadCatalogCache(source.id)
+            if (cached != null) {
+                val (lives, movs, sers) = cached
+                indexStreams(lives, movs, sers)
+                updateActiveSource(source)
+                when (source.type) {
+                    SourceType.XTREAM_CODES -> addOrUpdateXtreamSource(
+                        name = source.name,
+                        serverUrl = source.serverUrl,
+                        username = source.username,
+                        password = source.password,
+                        isBackgroundRefresh = true
+                    )
+                    SourceType.M3U_URL -> addOrUpdateM3uSource(
+                        name = source.name,
+                        m3uUrl = source.m3uUrl,
+                        isBackgroundRefresh = true
+                    )
+                    else -> {}
+                }
+                return
+            }
+        }
+
+        when (source.type) {
+            SourceType.DEMO -> {
+                loadDemoContent(source)
+            }
+            SourceType.XTREAM_CODES -> {
+                addOrUpdateXtreamSource(
+                    name = source.name,
+                    serverUrl = source.serverUrl,
+                    username = source.username,
+                    password = source.password,
+                    isBackgroundRefresh = false
+                )
+            }
+            SourceType.M3U_URL -> {
+                addOrUpdateM3uSource(
+                    name = source.name,
+                    m3uUrl = source.m3uUrl,
+                    isBackgroundRefresh = false
+                )
+            }
+            SourceType.M3U_TEXT -> {
+                addOrUpdateM3uSource(
+                    name = source.name,
+                    m3uUrl = "",
+                    rawContent = source.m3uContent,
+                    isBackgroundRefresh = false
+                )
+            }
+        }
+    }
+
+    fun deleteSource(sourceId: String) {
+        try {
+            val cacheFile = getCacheFile(sourceId)
+            if (cacheFile.exists()) cacheFile.delete()
+        } catch (_: Exception) {}
+
+        val current = _sources.value.filterNot { it.id == sourceId }
+        _sources.value = current
+        persistSources()
+        if (_activeSource.value?.id == sourceId) {
+            current.firstOrNull()?.let {
+                loadDemoContent(it)
+            }
+        }
+    }
+
+    fun getAllLiveChannels(): List<IptvItem> = allLiveList
+    fun getAllMovies(): List<IptvItem> = allMoviesList
+    fun getAllSeries(): List<IptvItem> = allSeriesList
+}
+
+data class MovieDetailsInfo(
+    val movieId: String,
+    val title: String,
+    val coverUrl: String? = null,
+    val backdropUrl: String? = null,
+    val plot: String? = null,
+    val cast: String? = null,
+    val director: String? = null,
+    val genre: String? = null,
+    val releaseDate: String? = null,
+    val duration: String? = null,
+    val rating: String? = null,
+    val parentsGuide: ParentsGuideInfo? = null
+)
