@@ -502,7 +502,7 @@ class IptvRepository(context: Context) {
         isSeries: Boolean = false
     ): ParentsGuideInfo = withContext(Dispatchers.IO) {
         val (cleanTitle, year) = extractCleanTitleAndYear(rawTitle, releaseDate)
-        val cacheKey = "v3_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
+        val cacheKey = "v4_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
 
         parentsGuideCache[cacheKey]?.let { cached ->
             return@withContext if (!serverAgeRating.isNullOrBlank() && cached.ageRating.isNullOrBlank()) {
@@ -585,11 +585,9 @@ class IptvRepository(context: Context) {
                 query TitleParentsGuide {
                   title(id: "$imdbId") {
                     certificate { rating }
-                    parentsGuide {
-                      categories {
-                        category { id text }
-                        severity { id text votedFor }
-                      }
+                    parentsGuideCategories {
+                      category { id text }
+                      severity { id text votedFor }
                     }
                   }
                 }
@@ -631,23 +629,25 @@ class IptvRepository(context: Context) {
                                 ?.takeIf { it.isNotBlank() && it != "null" }
                         }
 
-                        val categories = titleObj
-                            .optJSONObject("parentsGuide")
-                            ?.optJSONArray("categories")
+                        val categories = titleObj.optJSONArray("parentsGuideCategories")
+                            ?: titleObj.optJSONObject("parentsGuide")?.optJSONArray("categories")
 
                         if (categories != null) {
                             for (i in 0 until categories.length()) {
                                 val catObj = categories.optJSONObject(i) ?: continue
                                 val catId = catObj.optJSONObject("category")?.optString("id", "").orEmpty().uppercase(Locale.US)
+                                val catText = catObj.optJSONObject("category")?.optString("text", "").orEmpty().uppercase(Locale.US)
                                 val sevId = catObj.optJSONObject("severity")?.optString("id", "").orEmpty()
-                                val mappedSev = mapGraphqlSeverity(sevId)
+                                val sevText = catObj.optJSONObject("severity")?.optString("text", "").orEmpty()
+                                val mappedSev = mapGraphqlSeverity(sevId.ifBlank { sevText })
 
+                                val combinedKey = "$catId $catText"
                                 when {
-                                    catId.contains("NUDITY") || catId.contains("SEX") -> sex = mappedSev
-                                    catId.contains("VIOLENCE") -> violence = mappedSev
-                                    catId.contains("PROFANITY") -> profanity = mappedSev
-                                    catId.contains("ALCOHOL") || catId.contains("DRUG") -> alcohol = mappedSev
-                                    catId.contains("FRIGHTENING") || catId.contains("INTENSE") -> frightening = mappedSev
+                                    combinedKey.contains("NUDITY") || combinedKey.contains("SEX") -> sex = mappedSev
+                                    combinedKey.contains("VIOLENCE") -> violence = mappedSev
+                                    combinedKey.contains("PROFANITY") -> profanity = mappedSev
+                                    combinedKey.contains("ALCOHOL") || combinedKey.contains("DRUG") -> alcohol = mappedSev
+                                    combinedKey.contains("FRIGHTENING") || combinedKey.contains("INTENSE") -> frightening = mappedSev
                                 }
                             }
                         }
