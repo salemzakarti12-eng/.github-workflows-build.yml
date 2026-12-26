@@ -462,7 +462,7 @@ class IptvRepository(context: Context) {
 
     // ==================== END CLOUD SYNC ENGINE ====================
 
-    // ==================== PARENTS GUIDE SEARCH ENGINE (GOOGLE / BING / DDG + WIKIDATA) ====================
+    // ==================== COMMON SENSE MEDIA + FALLBACK PARENTS GUIDE ENGINE ====================
 
     private fun extractCleanTitleAndYear(rawTitle: String, fallbackYear: String? = null): Pair<String, String?> {
         val yearRegex = Regex("""[\[\(\-–—]?\s*(19\d{2}|20\d{2})\s*[\]\)]?""")
@@ -474,136 +474,179 @@ class IptvRepository(context: Context) {
             .replace(Regex("""\((?:19|20)\d{2}\)"""), " ")
             .replace(Regex("""[\-–—]\s*(?:19|20)\d{2}\b"""), " ")
             .replace(Regex("""\b(?:4K|UHD|FHD|HD|SD|1080p|720p|2160p|HEVC|H265|H264|Multi-Sub|Dubbed|Subbed|Arabic|English)\b""", RegexOption.IGNORE_CASE), " ")
-            .replace("&", " and ")
-            .replace(Regex("""[^\p{L}\p{N}\s':]"""), " ")
             .replace(Regex("""\s+"""), " ")
+            .trim()
+            .trim('-', '–', '—', '|', ':')
             .trim()
 
         if (cleaned.isBlank()) cleaned = rawTitle.trim()
         return cleaned to extractedYear
     }
 
-    private fun mapSeverityText(raw: String?): ParentsGuideSeverity {
-        val upper = raw?.uppercase(Locale.US)?.trim().orEmpty()
+    private fun toCommonSenseSlug(title: String): String {
+        return title
+            .lowercase(Locale.US)
+            .replace("&", "and")
+            .replace("'", "")
+            .replace("’", "")
+            .replace(Regex("""[^a-z0-9]+"""), "-")
+            .trim('-')
+    }
+
+    private fun scoreToSeverity(score: Int): ParentsGuideSeverity {
         return when {
-            upper.contains("SEVERE") -> ParentsGuideSeverity.SEVERE
-            upper.contains("MODERATE") -> ParentsGuideSeverity.MODERATE
-            upper.contains("MILD") -> ParentsGuideSeverity.MILD
-            upper.contains("NONE") -> ParentsGuideSeverity.NONE
+            score <= 0 -> ParentsGuideSeverity.NONE
+            score in 1..2 -> ParentsGuideSeverity.MILD
+            score == 3 -> ParentsGuideSeverity.MODERATE
+            score >= 4 -> ParentsGuideSeverity.SEVERE
             else -> ParentsGuideSeverity.UNKNOWN
         }
     }
 
-    private fun parseCategoriesFromPlainText(plainText: String): Array<ParentsGuideSeverity> {
-        fun matchCat(pattern: String): ParentsGuideSeverity {
-            val regex = Regex(pattern, setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            val match = regex.find(plainText) ?: return ParentsGuideSeverity.UNKNOWN
-            return mapSeverityText(match.groupValues.getOrNull(1))
+    private fun parseCommonSenseHtml(html: String, fallbackCert: String?): ParentsGuideInfo? {
+        if (html.isBlank()) return null
+
+        // 1. استخراج العمر المناسب من Common Sense Media (مثل age 14+ أو 13+)
+        var ageRating = fallbackCert?.takeIf { it.isNotBlank() }
+        if (ageRating.isNullOrBlank()) {
+            val ageRegex = Regex("""(?:rating--age|csm-green-age|age\s+)(\d{1,2}\+)""", RegexOption.IGNORE_CASE)
+            ageRating = ageRegex.find(html)?.groupValues?.getOrNull(1)
         }
 
-        val sex = matchCat("""Sex\s*(?:&|&amp;|and)\s*Nudity\s*[:\-]?\s*(None|Mild|Moderate|Severe)""")
-        val violence = matchCat("""Violence\s*(?:&|&amp;|and)\s*Gore\s*[:\-]?\s*(None|Mild|Moderate|Severe)""")
-        val profanity = matchCat("""Profanity\s*[:\-]?\s*(None|Mild|Moderate|Severe)""")
-        val alcohol = matchCat("""Alcohol,\s*Drugs\s*(?:&|&amp;|and)\s*Smoking\s*[:\-]?\s*(None|Mild|Moderate|Severe)""")
-        val frightening = matchCat("""Frightening\s*(?:&|&amp;|and)\s*Intense\s*Scenes\s*[:\-]?\s*(None|Mild|Moderate|Severe)""")
+        // 2. استخراج نقاط المحتوى الخمسة من HTML أو JSON المدمج في Common Sense Media
+        // الأنماط المعتمدة في صفحات Common Sense Media:
+        // "Violence & Scariness" / "Violence" -> rating-3 أو "rating":3 أو "3 out of 5"
+        fun findCategoryScore(keywords: List<String>): ParentsGuideSeverity {
+            for (kw in keywords) {
+                val escapedKw = Regex.escape(kw)
+                val patterns = listOf(
+                    // نمط JSON المدمج في Next.js / Drupal: "title":"Violence & Scariness"... "rating":4
+                    Regex(""""$escapedKw"[^\}]{0,250}"(?:rating|score|value)"\s*:\s*(\d)""", RegexOption.IGNORE_CASE),
+                    // نمط HTML المعتمد في بطاقات Common Sense: Violence & Scariness ... rating-3 أو 3 out of 5
+                    Regex("""$escapedKw[\s\S]{0,350}?(?:rating-|out of 5[^>]*>|score[^>]*>)(\d)""", RegexOption.IGNORE_CASE),
+                    // نمط عكسي: rating-3 ... Violence & Scariness
+                    Regex("""rating-(\d)[\s\S]{0,200}?$escapedKw""", RegexOption.IGNORE_CASE)
+                )
+                for (regex in patterns) {
+                    val m = regex.find(html)
+                    val scoreStr = m?.groupValues?.getOrNull(1)
+                    val score = scoreStr?.toIntOrNull()
+                    if (score != null && score in 0..5) {
+                        return scoreToSeverity(score)
+                    }
+                }
+            }
+            return ParentsGuideSeverity.UNKNOWN
+        }
 
-        return arrayOf(sex, violence, profanity, alcohol, frightening)
+        val sex = findCategoryScore(listOf("Sex, Romance & Nudity", "Sex & Nudity", "Sex"))
+        val violence = findCategoryScore(listOf("Violence & Scariness", "Violence & Gore", "Violence"))
+        val profanity = findCategoryScore(listOf("Language", "Profanity"))
+        val alcohol = findCategoryScore(listOf("Drinking, Drugs & Smoking", "Alcohol, Drugs & Smoking", "Substance"))
+        val frightening = findCategoryScore(listOf("Scariness", "Frightening", "Products & Purchases"))
+
+        // إذا ذكرت الصفحة "Violence & Scariness" بدرجة واحدة، نستخدمها أيضاً للمشاهد المخيفة إن لم تُفصل
+        val finalFrightening = if (frightening == ParentsGuideSeverity.UNKNOWN && violence != ParentsGuideSeverity.UNKNOWN) {
+            violence
+        } else {
+            frightening
+        }
+
+        val info = ParentsGuideInfo(
+            ageRating = ageRating,
+            sexAndNudity = sex,
+            violenceAndGore = violence,
+            profanity = profanity,
+            alcoholDrugsSmoking = alcohol,
+            frighteningScenes = finalFrightening
+        )
+        return info.takeIf {
+            it.sexAndNudity != ParentsGuideSeverity.UNKNOWN ||
+            it.violenceAndGore != ParentsGuideSeverity.UNKNOWN ||
+            it.profanity != ParentsGuideSeverity.UNKNOWN ||
+            it.alcoholDrugsSmoking != ParentsGuideSeverity.UNKNOWN
+        }
     }
 
-    private fun fetchViaSearchEngineSnippets(
+    private fun fetchFromCommonSenseMedia(
         cleanTitle: String,
         year: String?,
-        imdbId: String?
-    ): Array<ParentsGuideSeverity>? {
-        val queries = buildList {
-            if (!imdbId.isNullOrBlank()) {
-                add("site:imdb.com/title/$imdbId/parentalguide")
-                add("\"$imdbId\" \"Sex & Nudity\" \"Violence & Gore\"")
+        isSeries: Boolean,
+        fallbackCert: String?
+    ): ParentsGuideInfo? {
+        val baseSlug = toCommonSenseSlug(cleanTitle)
+        if (baseSlug.isBlank()) return null
+
+        val section = if (isSeries) "tv-reviews" else "movie-reviews"
+        val candidateUrls = buildList {
+            add("https://www.commonsensemedia.org/$section/$baseSlug")
+            if (!year.isNullOrBlank()) {
+                add("https://www.commonsensemedia.org/$section/$baseSlug-$year")
             }
-            val yearPart = year?.let { " $it" }.orEmpty()
-            add("\"$cleanTitle\"$yearPart site:imdb.com/title/ parentalguide")
-            add("\"$cleanTitle\"$yearPart \"Sex & Nudity\" \"Violence & Gore\" imdb")
-        }
+            // تجربة عنوان بدون الجزء الفرعي بعد النقطتين (مثلاً The Lord of the Rings)
+            if (cleanTitle.contains(":")) {
+                val subSlug = toCommonSenseSlug(cleanTitle.substringAfter(":"))
+                if (subSlug.isNotBlank()) {
+                    add("https://www.commonsensemedia.org/$section/$subSlug")
+                }
+            }
+        }.distinct()
 
-        val searchEndpoints = listOf(
-            "https://html.duckduckgo.com/html/?q=",
-            "https://www.bing.com/search?q="
-        )
+        for (url in candidateUrls) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .build()
 
-        var bestCategories: Array<ParentsGuideSeverity>? = null
-        var bestCount = 0
-
-        for (q in queries) {
-            val encoded = URLEncoder.encode(q, "UTF-8")
-            for (endpoint in searchEndpoints) {
-                try {
-                    val req = Request.Builder()
-                        .url("$endpoint$encoded")
-                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-                        .header("Accept", "text/html,application/xhtml+xml")
-                        .header("Accept-Language", "en-US,en;q=0.9")
-                        .build()
-
-                    metadataHttpClient.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            val rawHtml = resp.body?.string().orEmpty()
-                            val stripped = rawHtml
-                                .replace(Regex("""<[^>]+>"""), " ")
-                                .replace("&amp;", "&")
-                                .replace("&#39;", "'")
-                                .replace("&quot;", "\"")
-                                .replace(Regex("""\s+"""), " ")
-
-                            val parsed = parseCategoriesFromPlainText(stripped)
-                            val count = parsed.count { it != ParentsGuideSeverity.UNKNOWN }
-                            if (count > bestCount) {
-                                bestCount = count
-                                bestCategories = parsed
-                            }
-                        }
+                metadataHttpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val html = resp.body?.string().orEmpty()
+                        val parsed = parseCommonSenseHtml(html, fallbackCert)
+                        if (parsed != null) return parsed
                     }
-                } catch (_: Exception) {}
-
-                if (bestCount >= 4) return bestCategories
-            }
+                }
+            } catch (_: Exception) {}
         }
-        return bestCategories
-    }
 
-    private fun fetchAgeRatingFromWikidata(imdbId: String): String? {
-        return try {
-            val sparql = """
-                SELECT ?ratingLabel WHERE {
-                  ?item wdt:P345 "$imdbId" .
-                  ?item wdt:P1657 ?rating .
-                  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
-                } LIMIT 1
-            """.trimIndent()
-            val url = "https://query.wikidata.org/sparql?format=json&query=${URLEncoder.encode(sparql, "UTF-8")}"
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "HypnoStreamIPTV/1.0")
-                .header("Accept", "application/sparql-results+json")
+        // محاولة البحث داخل Common Sense Media إذا كان الرابط مختلفاً
+        try {
+            val searchUrl = "https://www.commonsensemedia.org/search/${URLEncoder.encode(cleanTitle, "UTF-8").replace("+", "%20")}"
+            val searchReq = Request.Builder()
+                .url(searchUrl)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                .header("Accept", "text/html")
                 .build()
 
-            metadataHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val body = resp.body?.string().orEmpty()
-                val bindings = JSONObject(body)
-                    .optJSONObject("results")
-                    ?.optJSONArray("bindings")
-                if (bindings != null && bindings.length() > 0) {
-                    val label = bindings.optJSONObject(0)
-                        ?.optJSONObject("ratingLabel")
-                        ?.optString("value", "")
-                        .orEmpty()
-                        .trim()
-                    label.takeIf { it.isNotBlank() && !it.startsWith("Q") }
-                } else null
+            var foundReviewPath: String? = null
+            metadataHttpClient.newCall(searchReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val searchHtml = resp.body?.string().orEmpty()
+                    val linkRegex = Regex("""href="(/(?:movie-reviews|tv-reviews)/[a-z0-9-]+)"""", RegexOption.IGNORE_CASE)
+                    foundReviewPath = linkRegex.find(searchHtml)?.groupValues?.getOrNull(1)
+                }
             }
-        } catch (_: Exception) {
-            null
-        }
+
+            if (!foundReviewPath.isNullOrBlank()) {
+                val reviewReq = Request.Builder()
+                    .url("https://www.commonsensemedia.org$foundReviewPath")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                    .header("Accept", "text/html")
+                    .build()
+
+                metadataHttpClient.newCall(reviewReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val html = resp.body?.string().orEmpty()
+                        val parsed = parseCommonSenseHtml(html, fallbackCert)
+                        if (parsed != null) return parsed
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        return null
     }
 
     private suspend fun fetchImdbParentsGuide(
@@ -613,7 +656,7 @@ class IptvRepository(context: Context) {
         isSeries: Boolean = false
     ): ParentsGuideInfo = withContext(Dispatchers.IO) {
         val (cleanTitle, year) = extractCleanTitleAndYear(rawTitle, releaseDate)
-        val cacheKey = "v6_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
+        val cacheKey = "v7_csm_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
 
         parentsGuideCache[cacheKey]?.let { cached ->
             return@withContext if (!serverAgeRating.isNullOrBlank() && cached.ageRating.isNullOrBlank()) {
@@ -642,86 +685,31 @@ class IptvRepository(context: Context) {
             } catch (_: Exception) {}
         }
 
-        try {
-            val queriesToTry = buildList {
-                if (!year.isNullOrBlank()) add("$cleanTitle $year")
-                add(cleanTitle)
-            }.distinct()
+        val csmResult = fetchFromCommonSenseMedia(
+            cleanTitle = cleanTitle,
+            year = year,
+            isSeries = isSeries,
+            fallbackCert = serverAgeRating
+        )
 
-            var imdbId: String? = null
-            for (q in queriesToTry) {
-                val encodedQuery = URLEncoder.encode(q, "UTF-8").replace("+", "%20")
-                val firstChar = q.firstOrNull { it.isLetterOrDigit() }?.lowercaseChar() ?: 'a'
-                val suggestUrl = "https://v3.sg.media-imdb.com/suggestion/$firstChar/$encodedQuery.json"
-
-                val suggestReq = Request.Builder()
-                    .url(suggestUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                    .header("Accept", "application/json")
-                    .build()
-
-                metadataHttpClient.newCall(suggestReq).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body?.string().orEmpty()
-                        val arr = JSONObject(body).optJSONArray("d")
-                        if (arr != null) {
-                            for (i in 0 until arr.length()) {
-                                val item = arr.optJSONObject(i) ?: continue
-                                val id = item.optString("id", "")
-                                if (!id.startsWith("tt")) continue
-                                val qid = item.optString("qid", "")
-                                val itemYear = item.optInt("y", 0).toString()
-
-                                val typeMatches = if (isSeries) {
-                                    qid.contains("tvSeries", true) || qid.contains("tvMiniSeries", true) || qid.isBlank()
-                                } else {
-                                    qid.contains("movie", true) || qid.contains("tvMovie", true) || qid.isBlank()
-                                }
-                                if (typeMatches && (year == null || itemYear == year || imdbId == null)) {
-                                    imdbId = id
-                                    if (year == null || itemYear == year) break
-                                }
-                            }
-                        }
-                    }
-                }
-                if (!imdbId.isNullOrBlank()) break
-            }
-
-            var detectedCert = serverAgeRating?.takeIf { it.isNotBlank() }
-            if (detectedCert.isNullOrBlank() && !imdbId.isNullOrBlank()) {
-                detectedCert = fetchAgeRatingFromWikidata(imdbId!!)
-            }
-
-            val cats = fetchViaSearchEngineSnippets(cleanTitle, year, imdbId)
-            val result = ParentsGuideInfo(
-                ageRating = detectedCert,
-                sexAndNudity = cats?.getOrNull(0) ?: ParentsGuideSeverity.UNKNOWN,
-                violenceAndGore = cats?.getOrNull(1) ?: ParentsGuideSeverity.UNKNOWN,
-                profanity = cats?.getOrNull(2) ?: ParentsGuideSeverity.UNKNOWN,
-                alcoholDrugsSmoking = cats?.getOrNull(3) ?: ParentsGuideSeverity.UNKNOWN,
-                frighteningScenes = cats?.getOrNull(4) ?: ParentsGuideSeverity.UNKNOWN
-            )
-
-            if (result.hasAnyData()) {
-                parentsGuideCache[cacheKey] = result
-                val jsonCache = JSONObject().apply {
-                    put("age", result.ageRating ?: "")
-                    put("sex", result.sexAndNudity.name)
-                    put("violence", result.violenceAndGore.name)
-                    put("profanity", result.profanity.name)
-                    put("alcohol", result.alcoholDrugsSmoking.name)
-                    put("frightening", result.frighteningScenes.name)
-                }.toString()
-                prefs.edit().putString("pg_cache_$cacheKey", jsonCache).apply()
-            }
-            return@withContext result
-        } catch (_: Exception) {}
+        if (csmResult != null && csmResult.hasAnyData()) {
+            parentsGuideCache[cacheKey] = csmResult
+            val jsonCache = JSONObject().apply {
+                put("age", csmResult.ageRating ?: "")
+                put("sex", csmResult.sexAndNudity.name)
+                put("violence", csmResult.violenceAndGore.name)
+                put("profanity", csmResult.profanity.name)
+                put("alcohol", csmResult.alcoholDrugsSmoking.name)
+                put("frightening", csmResult.frighteningScenes.name)
+            }.toString()
+            prefs.edit().putString("pg_cache_$cacheKey", jsonCache).apply()
+            return@withContext csmResult
+        }
 
         ParentsGuideInfo(ageRating = serverAgeRating?.takeIf { it.isNotBlank() })
     }
 
-    // ==================== END PARENTS GUIDE SEARCH ENGINE ====================
+    // ==================== END PARENTS GUIDE ENGINE ====================
 
     private fun normalizeServerUrl(raw: String): String {
         var clean = raw.trim().trimEnd('/')
