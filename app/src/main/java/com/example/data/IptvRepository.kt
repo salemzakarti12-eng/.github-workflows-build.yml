@@ -462,7 +462,7 @@ class IptvRepository(context: Context) {
 
     // ==================== END CLOUD SYNC ENGINE ====================
 
-    // ==================== COMMON SENSE MEDIA + FALLBACK PARENTS GUIDE ENGINE ====================
+    // ==================== COMMON SENSE MEDIA PARENTS GUIDE ENGINE ====================
 
     private fun extractCleanTitleAndYear(rawTitle: String, fallbackYear: String? = null): Pair<String, String?> {
         val yearRegex = Regex("""[\[\(\-–—]?\s*(19\d{2}|20\d{2})\s*[\]\)]?""")
@@ -506,66 +506,60 @@ class IptvRepository(context: Context) {
     private fun parseCommonSenseHtml(html: String, fallbackCert: String?): ParentsGuideInfo? {
         if (html.isBlank()) return null
 
-        // 1. استخراج العمر المناسب من Common Sense Media (مثل age 14+ أو 13+)
+        val isReviewPage = html.contains("content-grid", ignoreCase = true) ||
+            html.contains("Violence &amp; Scariness", ignoreCase = true) ||
+            html.contains("Violence & Scariness", ignoreCase = true) ||
+            html.contains("Drinking, Drugs &amp; Smoking", ignoreCase = true) ||
+            html.contains("Drinking, Drugs & Smoking", ignoreCase = true) ||
+            html.contains("Sex, Romance &amp; Nudity", ignoreCase = true) ||
+            html.contains("Sex, Romance & Nudity", ignoreCase = true)
+
+        if (!isReviewPage) return null
+
         var ageRating = fallbackCert?.takeIf { it.isNotBlank() }
         if (ageRating.isNullOrBlank()) {
             val ageRegex = Regex("""(?:rating--age|csm-green-age|age\s+)(\d{1,2}\+)""", RegexOption.IGNORE_CASE)
             ageRating = ageRegex.find(html)?.groupValues?.getOrNull(1)
         }
 
-        // 2. استخراج نقاط المحتوى الخمسة من HTML أو JSON المدمج في Common Sense Media
-        // الأنماط المعتمدة في صفحات Common Sense Media:
-        // "Violence & Scariness" / "Violence" -> rating-3 أو "rating":3 أو "3 out of 5"
+        val normalizedHtml = html
+            .replace("&amp;", "&")
+            .replace("&#039;", "'")
+            .replace("&#39;", "'")
+
         fun findCategoryScore(keywords: List<String>): ParentsGuideSeverity {
             for (kw in keywords) {
                 val escapedKw = Regex.escape(kw)
                 val patterns = listOf(
-                    // نمط JSON المدمج في Next.js / Drupal: "title":"Violence & Scariness"... "rating":4
-                    Regex(""""$escapedKw"[^\}]{0,250}"(?:rating|score|value)"\s*:\s*(\d)""", RegexOption.IGNORE_CASE),
-                    // نمط HTML المعتمد في بطاقات Common Sense: Violence & Scariness ... rating-3 أو 3 out of 5
-                    Regex("""$escapedKw[\s\S]{0,350}?(?:rating-|out of 5[^>]*>|score[^>]*>)(\d)""", RegexOption.IGNORE_CASE),
-                    // نمط عكسي: rating-3 ... Violence & Scariness
-                    Regex("""rating-(\d)[\s\S]{0,200}?$escapedKw""", RegexOption.IGNORE_CASE)
+                    Regex(""""$escapedKw"[^\}]{0,400}"(?:rating|score|value)"\s*:\s*(\d)""", RegexOption.IGNORE_CASE),
+                    Regex("""$escapedKw[\s\S]{0,900}?(?:rating-|out of 5[^>]*>|score[^>]*>|data-rating=["']?)(\d)""", RegexOption.IGNORE_CASE),
+                    Regex("""(?:rating-|data-rating=["']?)(\d)[\s\S]{0,500}?$escapedKw""", RegexOption.IGNORE_CASE)
                 )
                 for (regex in patterns) {
-                    val m = regex.find(html)
-                    val scoreStr = m?.groupValues?.getOrNull(1)
-                    val score = scoreStr?.toIntOrNull()
+                    val m = regex.find(normalizedHtml)
+                    val score = m?.groupValues?.getOrNull(1)?.toIntOrNull()
                     if (score != null && score in 0..5) {
                         return scoreToSeverity(score)
                     }
                 }
             }
-            return ParentsGuideSeverity.UNKNOWN
+            return ParentsGuideSeverity.NONE
         }
 
         val sex = findCategoryScore(listOf("Sex, Romance & Nudity", "Sex & Nudity", "Sex"))
         val violence = findCategoryScore(listOf("Violence & Scariness", "Violence & Gore", "Violence"))
         val profanity = findCategoryScore(listOf("Language", "Profanity"))
         val alcohol = findCategoryScore(listOf("Drinking, Drugs & Smoking", "Alcohol, Drugs & Smoking", "Substance"))
-        val frightening = findCategoryScore(listOf("Scariness", "Frightening", "Products & Purchases"))
+        val frightening = findCategoryScore(listOf("Scariness", "Frightening", "Violence & Scariness"))
 
-        // إذا ذكرت الصفحة "Violence & Scariness" بدرجة واحدة، نستخدمها أيضاً للمشاهد المخيفة إن لم تُفصل
-        val finalFrightening = if (frightening == ParentsGuideSeverity.UNKNOWN && violence != ParentsGuideSeverity.UNKNOWN) {
-            violence
-        } else {
-            frightening
-        }
-
-        val info = ParentsGuideInfo(
+        return ParentsGuideInfo(
             ageRating = ageRating,
             sexAndNudity = sex,
             violenceAndGore = violence,
             profanity = profanity,
             alcoholDrugsSmoking = alcohol,
-            frighteningScenes = finalFrightening
+            frighteningScenes = frightening
         )
-        return info.takeIf {
-            it.sexAndNudity != ParentsGuideSeverity.UNKNOWN ||
-            it.violenceAndGore != ParentsGuideSeverity.UNKNOWN ||
-            it.profanity != ParentsGuideSeverity.UNKNOWN ||
-            it.alcoholDrugsSmoking != ParentsGuideSeverity.UNKNOWN
-        }
     }
 
     private fun fetchFromCommonSenseMedia(
@@ -577,18 +571,25 @@ class IptvRepository(context: Context) {
         val baseSlug = toCommonSenseSlug(cleanTitle)
         if (baseSlug.isBlank()) return null
 
+        val noArticleSlug = baseSlug.removePrefix("the-").removePrefix("a-").removePrefix("an-")
         val section = if (isSeries) "tv-reviews" else "movie-reviews"
+
         val candidateUrls = buildList {
             add("https://www.commonsensemedia.org/$section/$baseSlug")
+            if (noArticleSlug != baseSlug && noArticleSlug.isNotBlank()) {
+                add("https://www.commonsensemedia.org/$section/$noArticleSlug")
+            }
             if (!year.isNullOrBlank()) {
                 add("https://www.commonsensemedia.org/$section/$baseSlug-$year")
-            }
-            // تجربة عنوان بدون الجزء الفرعي بعد النقطتين (مثلاً The Lord of the Rings)
-            if (cleanTitle.contains(":")) {
-                val subSlug = toCommonSenseSlug(cleanTitle.substringAfter(":"))
-                if (subSlug.isNotBlank()) {
-                    add("https://www.commonsensemedia.org/$section/$subSlug")
+                if (noArticleSlug != baseSlug && noArticleSlug.isNotBlank()) {
+                    add("https://www.commonsensemedia.org/$section/$noArticleSlug-$year")
                 }
+            }
+            if (cleanTitle.contains(":")) {
+                val mainPartSlug = toCommonSenseSlug(cleanTitle.substringBefore(":"))
+                val subPartSlug = toCommonSenseSlug(cleanTitle.substringAfter(":"))
+                if (mainPartSlug.isNotBlank()) add("https://www.commonsensemedia.org/$section/$mainPartSlug")
+                if (subPartSlug.isNotBlank()) add("https://www.commonsensemedia.org/$section/$subPartSlug")
             }
         }.distinct()
 
@@ -596,7 +597,7 @@ class IptvRepository(context: Context) {
             try {
                 val req = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
                     .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                     .header("Accept-Language", "en-US,en;q=0.9")
                     .build()
@@ -611,12 +612,13 @@ class IptvRepository(context: Context) {
             } catch (_: Exception) {}
         }
 
-        // محاولة البحث داخل Common Sense Media إذا كان الرابط مختلفاً
+        // البحث في Common Sense Media إذا كان الرابط يحتوي على رقم أو صيغة مختلفة
         try {
-            val searchUrl = "https://www.commonsensemedia.org/search/${URLEncoder.encode(cleanTitle, "UTF-8").replace("+", "%20")}"
+            val encodedSearch = URLEncoder.encode(cleanTitle, "UTF-8").replace("+", "%20")
+            val searchUrl = "https://www.commonsensemedia.org/search/$encodedSearch"
             val searchReq = Request.Builder()
                 .url(searchUrl)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
                 .header("Accept", "text/html")
                 .build()
 
@@ -632,7 +634,7 @@ class IptvRepository(context: Context) {
             if (!foundReviewPath.isNullOrBlank()) {
                 val reviewReq = Request.Builder()
                     .url("https://www.commonsensemedia.org$foundReviewPath")
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
                     .header("Accept", "text/html")
                     .build()
 
@@ -656,7 +658,7 @@ class IptvRepository(context: Context) {
         isSeries: Boolean = false
     ): ParentsGuideInfo = withContext(Dispatchers.IO) {
         val (cleanTitle, year) = extractCleanTitleAndYear(rawTitle, releaseDate)
-        val cacheKey = "v7_csm_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
+        val cacheKey = "v8_csm_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
 
         parentsGuideCache[cacheKey]?.let { cached ->
             return@withContext if (!serverAgeRating.isNullOrBlank() && cached.ageRating.isNullOrBlank()) {
