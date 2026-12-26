@@ -28,8 +28,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -465,30 +467,30 @@ class IptvRepository(context: Context) {
     // ==================== IMDB PARENTS GUIDE ENGINE ====================
 
     private fun extractCleanTitleAndYear(rawTitle: String, fallbackYear: String? = null): Pair<String, String?> {
-        val yearRegex = Regex("""[\[\(]?(19\d{2}|20\d{2})[\]\)]?""")
+        val yearRegex = Regex("""[\[\(\-–—]?\s*(19\d{2}|20\d{2})\s*[\]\)]?""")
         val extractedYear = fallbackYear?.take(4)?.takeIf { it.length == 4 }
             ?: yearRegex.find(rawTitle)?.groupValues?.getOrNull(1)
 
         var cleaned = rawTitle
             .replace(Regex("""\[[^\]]*]"""), " ")
             .replace(Regex("""\((?:19|20)\d{2}\)"""), " ")
+            .replace(Regex("""[\-–—]\s*(?:19|20)\d{2}\b"""), " ")
             .replace(Regex("""\b(?:4K|UHD|FHD|HD|SD|1080p|720p|2160p|HEVC|H265|H264|Multi-Sub|Dubbed|Subbed|Arabic|English)\b""", RegexOption.IGNORE_CASE), " ")
+            .replace("&", " and ")
+            .replace(Regex("""[^\p{L}\p{N}\s':]"""), " ")
             .replace(Regex("""\s+"""), " ")
-            .trim()
-            .trim('-', '|', ':')
             .trim()
 
         if (cleaned.isBlank()) cleaned = rawTitle.trim()
         return cleaned to extractedYear
     }
 
-    private fun parseSeverityFromHtmlSection(sectionText: String): ParentsGuideSeverity {
-        val lower = sectionText.lowercase(Locale.US)
-        return when {
-            lower.contains("severe") -> ParentsGuideSeverity.SEVERE
-            lower.contains("moderate") -> ParentsGuideSeverity.MODERATE
-            lower.contains("mild") -> ParentsGuideSeverity.MILD
-            lower.contains("none") -> ParentsGuideSeverity.NONE
+    private fun mapGraphqlSeverity(raw: String?): ParentsGuideSeverity {
+        return when (raw?.uppercase(Locale.US)?.trim()) {
+            "SEVERE" -> ParentsGuideSeverity.SEVERE
+            "MODERATE" -> ParentsGuideSeverity.MODERATE
+            "MILD" -> ParentsGuideSeverity.MILD
+            "NONE" -> ParentsGuideSeverity.NONE
             else -> ParentsGuideSeverity.UNKNOWN
         }
     }
@@ -498,9 +500,9 @@ class IptvRepository(context: Context) {
         releaseDate: String? = null,
         serverAgeRating: String? = null,
         isSeries: Boolean = false
-    ): ParentsGuideInfo? = withContext(Dispatchers.IO) {
+    ): ParentsGuideInfo = withContext(Dispatchers.IO) {
         val (cleanTitle, year) = extractCleanTitleAndYear(rawTitle, releaseDate)
-        val cacheKey = "${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
+        val cacheKey = "v3_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
 
         parentsGuideCache[cacheKey]?.let { cached ->
             return@withContext if (!serverAgeRating.isNullOrBlank() && cached.ageRating.isNullOrBlank()) {
@@ -530,99 +532,127 @@ class IptvRepository(context: Context) {
         }
 
         try {
-            val searchQuery = if (!year.isNullOrBlank()) "$cleanTitle $year" else cleanTitle
-            val encodedQuery = URLEncoder.encode(searchQuery, "UTF-8")
-            val firstChar = cleanTitle.firstOrNull { it.isLetterOrDigit() }?.lowercaseChar() ?: 'a'
-            val suggestUrl = "https://v3.sg.media-imdb.com/suggestion/$firstChar/$encodedQuery.json"
-
-            val suggestReq = Request.Builder()
-                .url(suggestUrl)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .header("Accept", "application/json")
-                .build()
+            val queriesToTry = buildList {
+                if (!year.isNullOrBlank()) add("$cleanTitle $year")
+                add(cleanTitle)
+            }.distinct()
 
             var imdbId: String? = null
-            metadataHttpClient.newCall(suggestReq).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty()
-                    val arr = JSONObject(body).optJSONArray("d")
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val item = arr.optJSONObject(i) ?: continue
-                            val id = item.optString("id", "")
-                            if (!id.startsWith("tt")) continue
-                            val qid = item.optString("qid", "")
-                            val itemYear = item.optInt("y", 0).toString()
+            for (q in queriesToTry) {
+                val encodedQuery = URLEncoder.encode(q, "UTF-8").replace("+", "%20")
+                val firstChar = q.firstOrNull { it.isLetterOrDigit() }?.lowercaseChar() ?: 'a'
+                val suggestUrl = "https://v3.sg.media-imdb.com/suggestion/$firstChar/$encodedQuery.json"
 
-                            val typeMatches = if (isSeries) {
-                                qid.contains("tvSeries", true) || qid.contains("tvMiniSeries", true) || qid.isBlank()
-                            } else {
-                                qid.contains("movie", true) || qid.contains("tvMovie", true) || qid.isBlank()
-                            }
-                            if (typeMatches && (year == null || itemYear == year || imdbId == null)) {
-                                imdbId = id
-                                if (year == null || itemYear == year) break
+                val suggestReq = Request.Builder()
+                    .url(suggestUrl)
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                    .header("Accept", "application/json")
+                    .build()
+
+                metadataHttpClient.newCall(suggestReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        val arr = JSONObject(body).optJSONArray("d")
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val item = arr.optJSONObject(i) ?: continue
+                                val id = item.optString("id", "")
+                                if (!id.startsWith("tt")) continue
+                                val qid = item.optString("qid", "")
+                                val itemYear = item.optInt("y", 0).toString()
+
+                                val typeMatches = if (isSeries) {
+                                    qid.contains("tvSeries", true) || qid.contains("tvMiniSeries", true) || qid.isBlank()
+                                } else {
+                                    qid.contains("movie", true) || qid.contains("tvMovie", true) || qid.isBlank()
+                                }
+                                if (typeMatches && (year == null || itemYear == year || imdbId == null)) {
+                                    imdbId = id
+                                    if (year == null || itemYear == year) break
+                                }
                             }
                         }
                     }
                 }
+                if (!imdbId.isNullOrBlank()) break
             }
 
             if (imdbId.isNullOrBlank()) {
-                return@withContext serverAgeRating?.takeIf { it.isNotBlank() }?.let {
-                    ParentsGuideInfo(ageRating = it)
-                }
+                return@withContext ParentsGuideInfo(ageRating = serverAgeRating?.takeIf { it.isNotBlank() })
             }
 
-            val pgUrl = "https://www.imdb.com/title/$imdbId/parentalguide/"
-            val pgReq = Request.Builder()
-                .url(pgUrl)
+            // طلب POST رسمي إلى IMDb GraphQL API
+            val queryStr = """
+                query TitleParentsGuide {
+                  title(id: "$imdbId") {
+                    certificate { rating }
+                    parentsGuide {
+                      categories {
+                        category { id text }
+                        severity { id text votedFor }
+                      }
+                    }
+                  }
+                }
+            """.trimIndent()
+
+            val postBodyJson = JSONObject().apply {
+                put("query", queryStr)
+            }.toString()
+
+            val mediaType = MediaType.parse("application/json; charset=utf-8")
+            val requestBody = RequestBody.create(mediaType, postBodyJson)
+
+            val gqlReq = Request.Builder()
+                .url("https://caching.graphql.imdb.com/")
+                .post(requestBody)
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Accept", "application/json")
+                .header("x-imdb-client-name", "imdb-web-next")
                 .build()
 
-            var html = ""
-            metadataHttpClient.newCall(pgReq).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    html = resp.body?.string().orEmpty()
-                }
-            }
-
-            if (html.isBlank()) {
-                return@withContext serverAgeRating?.takeIf { it.isNotBlank() }?.let {
-                    ParentsGuideInfo(ageRating = it)
-                }
-            }
-
-            fun extractCategorySeverity(sectionId: String): ParentsGuideSeverity {
-                val idx = html.indexOf(sectionId, ignoreCase = true)
-                if (idx == -1) return ParentsGuideSeverity.UNKNOWN
-                val snippet = html.substring(idx, (idx + 1400).coerceAtMost(html.length))
-                return parseSeverityFromHtmlSection(snippet)
-            }
-
-            val sex = extractCategorySeverity("advisory-nudity")
-                .takeIf { it != ParentsGuideSeverity.UNKNOWN }
-                ?: extractCategorySeverity("Sex &amp; Nudity")
-            val violence = extractCategorySeverity("advisory-violence")
-                .takeIf { it != ParentsGuideSeverity.UNKNOWN }
-                ?: extractCategorySeverity("Violence &amp; Gore")
-            val profanity = extractCategorySeverity("advisory-profanity")
-                .takeIf { it != ParentsGuideSeverity.UNKNOWN }
-                ?: extractCategorySeverity("Profanity")
-            val alcohol = extractCategorySeverity("advisory-alcohol")
-                .takeIf { it != ParentsGuideSeverity.UNKNOWN }
-                ?: extractCategorySeverity("Alcohol, Drugs &amp; Smoking")
-            val frightening = extractCategorySeverity("advisory-frightening")
-                .takeIf { it != ParentsGuideSeverity.UNKNOWN }
-                ?: extractCategorySeverity("Frightening &amp; Intense Scenes")
-
+            var sex = ParentsGuideSeverity.UNKNOWN
+            var violence = ParentsGuideSeverity.UNKNOWN
+            var profanity = ParentsGuideSeverity.UNKNOWN
+            var alcohol = ParentsGuideSeverity.UNKNOWN
+            var frightening = ParentsGuideSeverity.UNKNOWN
             var detectedCert = serverAgeRating?.takeIf { it.isNotBlank() }
-            if (detectedCert.isNullOrBlank()) {
-                val certMatch = Regex("""United States:(?:<[^>]+>|\s)*([A-Z0-9-]{1,8})""").find(html)
-                    ?: Regex("""certificate"\s*:\s*"([A-Z0-9-]{1,8})"""").find(html)
-                detectedCert = certMatch?.groupValues?.getOrNull(1)?.takeIf {
-                    it in setOf("G", "PG", "PG-13", "R", "NC-17", "TV-Y", "TV-Y7", "TV-G", "TV-PG", "TV-14", "TV-MA")
+
+            metadataHttpClient.newCall(gqlReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty()
+                    val titleObj = JSONObject(body)
+                        .optJSONObject("data")
+                        ?.optJSONObject("title")
+
+                    if (titleObj != null) {
+                        if (detectedCert.isNullOrBlank()) {
+                            detectedCert = titleObj.optJSONObject("certificate")
+                                ?.optString("rating", "")
+                                ?.takeIf { it.isNotBlank() && it != "null" }
+                        }
+
+                        val categories = titleObj
+                            .optJSONObject("parentsGuide")
+                            ?.optJSONArray("categories")
+
+                        if (categories != null) {
+                            for (i in 0 until categories.length()) {
+                                val catObj = categories.optJSONObject(i) ?: continue
+                                val catId = catObj.optJSONObject("category")?.optString("id", "").orEmpty().uppercase(Locale.US)
+                                val sevId = catObj.optJSONObject("severity")?.optString("id", "").orEmpty()
+                                val mappedSev = mapGraphqlSeverity(sevId)
+
+                                when {
+                                    catId.contains("NUDITY") || catId.contains("SEX") -> sex = mappedSev
+                                    catId.contains("VIOLENCE") -> violence = mappedSev
+                                    catId.contains("PROFANITY") -> profanity = mappedSev
+                                    catId.contains("ALCOHOL") || catId.contains("DRUG") -> alcohol = mappedSev
+                                    catId.contains("FRIGHTENING") || catId.contains("INTENSE") -> frightening = mappedSev
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -646,13 +676,11 @@ class IptvRepository(context: Context) {
                     put("frightening", result.frighteningScenes.name)
                 }.toString()
                 prefs.edit().putString("pg_cache_$cacheKey", jsonCache).apply()
-                return@withContext result
             }
+            return@withContext result
         } catch (_: Exception) {}
 
-        serverAgeRating?.takeIf { it.isNotBlank() }?.let {
-            ParentsGuideInfo(ageRating = it)
-        }
+        ParentsGuideInfo(ageRating = serverAgeRating?.takeIf { it.isNotBlank() })
     }
 
     // ==================== END IMDB PARENTS GUIDE ENGINE ====================
