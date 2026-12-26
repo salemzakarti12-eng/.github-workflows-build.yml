@@ -13,6 +13,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
@@ -75,6 +78,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.MovieDetailsInfo
 import com.example.model.IptvItem
+import com.example.model.ParentsGuideInfo
+import com.example.model.ParentsGuideSeverity
 import com.example.model.SeriesDetails
 import com.example.model.SeriesEpisode
 import com.example.ui.locale.LocalAppLanguage
@@ -334,6 +339,10 @@ fun SeriesDetailScreen(
                                     )
                                 }
                             }
+
+                            details.parentsGuide?.ageRating?.takeIf { it.isNotBlank() }?.let { cert ->
+                                AgeRatingBadge(cert)
+                            }
                         }
 
                         if (!details.genre.isNullOrBlank()) {
@@ -383,6 +392,15 @@ fun SeriesDetailScreen(
                             fontWeight = FontWeight.Black
                         )
                     }
+                }
+            }
+
+            details.parentsGuide?.takeIf { it.hasAnyData() }?.let { pg ->
+                item {
+                    ParentsGuideCard(
+                        guide = pg,
+                        isAr = isAr
+                    )
                 }
             }
 
@@ -589,6 +607,7 @@ fun MovieDetailScreen(
     val rating = details?.rating?.takeIf { it.isNotBlank() } ?: movie.rating
     val releaseDate = details?.releaseDate?.takeIf { it.isNotBlank() }
     val duration = details?.duration?.takeIf { it.isNotBlank() }
+    val parentsGuide = details?.parentsGuide
 
     val playFocusRequester = remember { FocusRequester() }
     LaunchedEffect(movie.id) {
@@ -794,6 +813,10 @@ fun MovieDetailScreen(
                                     )
                                 }
                             }
+
+                            parentsGuide?.ageRating?.takeIf { it.isNotBlank() }?.let { cert ->
+                                AgeRatingBadge(cert)
+                            }
                         }
 
                         if (genre.isNotBlank()) {
@@ -886,11 +909,20 @@ fun MovieDetailScreen(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            text = if (isAr) "جاري جلب تفاصيل الفيلم..." else "Loading movie details...",
+                            text = if (isAr) "جاري جلب تفاصيل الفيلم والرقابة الأبوية..." else "Loading movie details & parents guide...",
                             fontSize = 13.sp,
                             color = Slate400
                         )
                     }
+                }
+            }
+
+            parentsGuide?.takeIf { it.hasAnyData() }?.let { pg ->
+                item {
+                    ParentsGuideCard(
+                        guide = pg,
+                        isAr = isAr
+                    )
                 }
             }
 
@@ -915,6 +947,239 @@ fun MovieDetailScreen(
         }
     }
 }
+
+@Composable
+private fun AgeRatingBadge(cert: String) {
+    val upper = cert.uppercase()
+    val isMature = upper in setOf("R", "NC-17", "TV-MA", "18+", "18")
+    val badgeColor = if (isMature) Color(0xFFEF4444) else AccentCyan
+
+    Surface(
+        color = badgeColor.copy(alpha = 0.16f),
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.7f))
+    ) {
+        Text(
+            text = upper,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Black,
+            color = if (isMature) Color(0xFFFCA5A5) else AccentCyan,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ParentsGuideCard(
+    guide: ParentsGuideInfo,
+    isAr: Boolean
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val isFocused by interaction.collectIsFocusedAsState()
+
+    val familySuitability = remember(guide, isAr) {
+        val maxSeverity = listOf(
+            guide.sexAndNudity,
+            guide.violenceAndGore,
+            guide.profanity,
+            guide.alcoholDrugsSmoking,
+            guide.frighteningScenes
+        ).maxByOrNull {
+            when (it) {
+                ParentsGuideSeverity.SEVERE -> 4
+                ParentsGuideSeverity.MODERATE -> 3
+                ParentsGuideSeverity.MILD -> 2
+                ParentsGuideSeverity.NONE -> 1
+                ParentsGuideSeverity.UNKNOWN -> 0
+            }
+        } ?: ParentsGuideSeverity.UNKNOWN
+
+        when (maxSeverity) {
+            ParentsGuideSeverity.SEVERE -> if (isAr) "غير مناسب للمشاهدة العائلية" else "Not Suitable for Family"
+            ParentsGuideSeverity.MODERATE -> if (isAr) "ينصح بالحذر مع العائلة" else "Parental Guidance Advised"
+            ParentsGuideSeverity.MILD -> if (isAr) "مناسب غالباً مع إشراف خفيف" else "Mostly Family Friendly"
+            ParentsGuideSeverity.NONE -> if (isAr) "آمن ومناسب للعائلة" else "Family Safe"
+            ParentsGuideSeverity.UNKNOWN -> ""
+        }
+    }
+
+    val categories = remember(guide, isAr) {
+        listOf(
+            Triple(
+                if (isAr) "مشاهد غير لائقة" else "Sex & Nudity",
+                guide.sexAndNudity,
+                "🔞"
+            ),
+            Triple(
+                if (isAr) "العنف والدموية" else "Violence & Gore",
+                guide.violenceAndGore,
+                "⚔️"
+            ),
+            Triple(
+                if (isAr) "الألفاظ النابية" else "Profanity",
+                guide.profanity,
+                "💬"
+            ),
+            Triple(
+                if (isAr) "الكحول والمخدرات" else "Alcohol & Drugs",
+                guide.alcoholDrugsSmoking,
+                "🍷"
+            ),
+            Triple(
+                if (isAr) "مشاهد مخيفة ومفزعة" else "Frightening Scenes",
+                guide.frighteningScenes,
+                "😱"
+            )
+        ).filter { it.second != ParentsGuideSeverity.UNKNOWN }
+    }
+
+    Surface(
+        color = if (isFocused) Slate850 else Slate900.copy(alpha = 0.88f),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(
+            width = if (isFocused) 2.dp else 1.dp,
+            color = if (isFocused) AccentCyan else Slate800
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusable(interactionSource = interaction)
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(16.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = null,
+                        tint = AccentCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (isAr) "الرقابة الأبوية • IMDb Parents Guide" else "Parents Guide • IMDb",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AccentCyan
+                    )
+                }
+
+                if (familySuitability.isNotBlank() || !guide.ageRating.isNullOrBlank()) {
+                    val headerTag = listOfNotNull(
+                        guide.ageRating?.takeIf { it.isNotBlank() }?.let { if (isAr) "التصنيف: $it" else "Rated $it" },
+                        familySuitability.takeIf { it.isNotBlank() }
+                    ).joinToString(" • ")
+
+                    Text(
+                        text = headerTag,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Slate300
+                    )
+                }
+            }
+
+            if (categories.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    categories.forEach { (label, severity, emoji) ->
+                        ParentsGuidePill(
+                            emoji = emoji,
+                            label = label,
+                            severity = severity,
+                            isAr = isAr
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ParentsGuidePill(
+    emoji: String,
+    label: String,
+    severity: ParentsGuideSeverity,
+    isAr: Boolean
+) {
+    val (bgColor, borderColor, textColor, severityText) = when (severity) {
+        ParentsGuideSeverity.NONE -> Quadruple(
+            Color(0x2610B981),
+            Color(0xFF10B981),
+            Color(0xFF6EE7B7),
+            if (isAr) "لا يوجد" else "None"
+        )
+        ParentsGuideSeverity.MILD -> Quadruple(
+            Color(0x26EAB308),
+            Color(0xFFEAB308),
+            Color(0xFFFDE047),
+            if (isAr) "خفيف" else "Mild"
+        )
+        ParentsGuideSeverity.MODERATE -> Quadruple(
+            Color(0x29F97316),
+            Color(0xFFF97316),
+            Color(0xFFFDBA74),
+            if (isAr) "متوسط" else "Moderate"
+        )
+        ParentsGuideSeverity.SEVERE -> Quadruple(
+            Color(0x2EEF4444),
+            Color(0xFFEF4444),
+            Color(0xFFFCA5A5),
+            if (isAr) "مرتفع" else "Severe"
+        )
+        ParentsGuideSeverity.UNKNOWN -> Quadruple(
+            Slate850,
+            Slate700,
+            Slate300,
+            ""
+        )
+    }
+
+    Surface(
+        color = bgColor,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, borderColor.copy(alpha = 0.75f))
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+        ) {
+            Text(text = emoji, fontSize = 13.sp)
+            Text(
+                text = "$label:",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = PureWhite
+            )
+            Text(
+                text = severityText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Black,
+                color = textColor
+            )
+        }
+    }
+}
+
+private data class Quadruple<A, B, C, D>(
+    val first: A,
+    val second: B,
+    val third: C,
+    val fourth: D
+)
 
 @Composable
 private fun FocusableInfoCard(
