@@ -395,13 +395,11 @@ fun SeriesDetailScreen(
                 }
             }
 
-            details.parentsGuide?.takeIf { it.hasAnyData() }?.let { pg ->
-                item {
-                    ParentsGuideCard(
-                        guide = pg,
-                        isAr = isAr
-                    )
-                }
+            item {
+                ParentsGuideCard(
+                    guide = details.parentsGuide ?: ParentsGuideInfo(),
+                    isAr = isAr
+                )
             }
 
             if (!details.plot.isNullOrBlank()) {
@@ -915,12 +913,10 @@ fun MovieDetailScreen(
                         )
                     }
                 }
-            }
-
-            parentsGuide?.takeIf { it.hasAnyData() }?.let { pg ->
+            } else {
                 item {
                     ParentsGuideCard(
-                        guide = pg,
+                        guide = parentsGuide ?: ParentsGuideInfo(),
                         isAr = isAr
                     )
                 }
@@ -1102,6 +1098,12 @@ private fun ParentsGuideCard(
                         )
                     }
                 }
+            } else {
+                Text(
+                    text = if (isAr) "لم يتم إضافة تفاصيل الرقابة الأبوية لهذا العمل في IMDb حتى الآن." else "No IMDb Parents Guide ratings submitted for this title yet.",
+                    fontSize = 13.sp,
+                    color = Slate400
+                )
             }
         }
     }
