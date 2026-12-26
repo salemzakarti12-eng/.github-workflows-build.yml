@@ -462,7 +462,7 @@ class IptvRepository(context: Context) {
 
     // ==================== END CLOUD SYNC ENGINE ====================
 
-    // ==================== COMMON SENSE MEDIA PARENTS GUIDE ENGINE ====================
+    // ==================== MULTI-SOURCE PARENTS GUIDE ENGINE (CSM + TVMAZE + GENRE FALLBACK) ====================
 
     private fun extractCleanTitleAndYear(rawTitle: String, fallbackYear: String? = null): Pair<String, String?> {
         val yearRegex = Regex("""[\[\(\-–—]?\s*(19\d{2}|20\d{2})\s*[\]\)]?""")
@@ -612,7 +612,6 @@ class IptvRepository(context: Context) {
             } catch (_: Exception) {}
         }
 
-        // البحث في Common Sense Media إذا كان الرابط يحتوي على رقم أو صيغة مختلفة
         try {
             val encodedSearch = URLEncoder.encode(cleanTitle, "UTF-8").replace("+", "%20")
             val searchUrl = "https://www.commonsensemedia.org/search/$encodedSearch"
@@ -651,14 +650,80 @@ class IptvRepository(context: Context) {
         return null
     }
 
+    private fun fetchFallbackFromTvMazeAndGenres(
+        cleanTitle: String,
+        isSeries: Boolean,
+        genre: String?,
+        fallbackCert: String?
+    ): ParentsGuideInfo? {
+        var detectedRating = fallbackCert?.takeIf { it.isNotBlank() }
+        var detectedGenres = genre.orEmpty()
+
+        if (isSeries) {
+            try {
+                val encoded = URLEncoder.encode(cleanTitle, "UTF-8")
+                val url = "https://api.tvmaze.com/singlesearch/shows?q=$encoded"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .build()
+
+                metadataHttpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        if (body.isNotBlank()) {
+                            val obj = JSONObject(body)
+                            val genresArr = obj.optJSONArray("genres")
+                            if (genresArr != null && genresArr.length() > 0) {
+                                val list = mutableListOf<String>()
+                                for (i in 0 until genresArr.length()) {
+                                    list.add(genresArr.optString(i))
+                                }
+                                if (detectedGenres.isBlank()) {
+                                    detectedGenres = list.joinToString(", ")
+                                } else {
+                                    detectedGenres = "$detectedGenres, ${list.joinToString(", ")}"
+                                }
+                            }
+                            if (detectedRating.isNullOrBlank()) {
+                                val typeStr = obj.optString("type", "")
+                                if (typeStr.equals("Animation", ignoreCase = true) && detectedGenres.contains("Children", true)) {
+                                    detectedRating = "TV-G"
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        val gLower = detectedGenres.lowercase(Locale.US)
+        val cUpper = detectedRating?.uppercase(Locale.US).orEmpty()
+
+        if (detectedRating.isNullOrBlank()) {
+            detectedRating = when {
+                cUpper.isNotBlank() -> cUpper
+                gLower.contains("horror") || gLower.contains("slasher") || gLower.contains("erotic") -> "18+"
+                gLower.contains("crime") || gLower.contains("thriller") || gLower.contains("war") -> "16+"
+                gLower.contains("action") || gLower.contains("drama") || gLower.contains("mystery") || gLower.contains("sci-fi") -> "13+"
+                gLower.contains("children") || gLower.contains("kids") || gLower.contains("family") -> "PG"
+                gLower.contains("comedy") || gLower.contains("adventure") || gLower.contains("animation") -> "PG-13"
+                else -> null
+            }
+        }
+
+        return detectedRating?.let { ParentsGuideInfo(ageRating = it) }
+    }
+
     private suspend fun fetchImdbParentsGuide(
         rawTitle: String,
         releaseDate: String? = null,
         serverAgeRating: String? = null,
-        isSeries: Boolean = false
+        isSeries: Boolean = false,
+        genre: String? = null
     ): ParentsGuideInfo = withContext(Dispatchers.IO) {
         val (cleanTitle, year) = extractCleanTitleAndYear(rawTitle, releaseDate)
-        val cacheKey = "v8_csm_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
+        val cacheKey = "v9_hybrid_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
 
         parentsGuideCache[cacheKey]?.let { cached ->
             return@withContext if (!serverAgeRating.isNullOrBlank() && cached.ageRating.isNullOrBlank()) {
@@ -706,6 +771,17 @@ class IptvRepository(context: Context) {
             }.toString()
             prefs.edit().putString("pg_cache_$cacheKey", jsonCache).apply()
             return@withContext csmResult
+        }
+
+        val fallbackInfo = fetchFallbackFromTvMazeAndGenres(
+            cleanTitle = cleanTitle,
+            isSeries = isSeries,
+            genre = genre,
+            fallbackCert = serverAgeRating
+        )
+        if (fallbackInfo != null && fallbackInfo.hasAnyData()) {
+            parentsGuideCache[cacheKey] = fallbackInfo
+            return@withContext fallbackInfo
         }
 
         ParentsGuideInfo(ageRating = serverAgeRating?.takeIf { it.isNotBlank() })
@@ -1626,7 +1702,8 @@ class IptvRepository(context: Context) {
                     rawTitle = details.title.ifBlank { seriesItem.name },
                     releaseDate = details.releaseDate,
                     serverAgeRating = details.parentsGuide?.ageRating,
-                    isSeries = true
+                    isSeries = true,
+                    genre = details.genre ?: seriesItem.group
                 )
                 return@withContext Result.success(details.copy(parentsGuide = pg))
             }
@@ -1674,7 +1751,8 @@ class IptvRepository(context: Context) {
             rawTitle = targetTitle,
             releaseDate = null,
             serverAgeRating = null,
-            isSeries = true
+            isSeries = true,
+            genre = seriesItem.group
         )
 
         Result.success(
@@ -1774,7 +1852,8 @@ class IptvRepository(context: Context) {
             rawTitle = resolvedTitle,
             releaseDate = resolvedReleaseDate,
             serverAgeRating = serverMpaaRating,
-            isSeries = false
+            isSeries = false,
+            genre = resolvedGenre
         )
 
         MovieDetailsInfo(
