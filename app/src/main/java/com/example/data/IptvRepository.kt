@@ -6,6 +6,8 @@ import com.example.model.CategoryInfo
 import com.example.model.IptvItem
 import com.example.model.IptvSource
 import com.example.model.IptvType
+import com.example.model.ParentsGuideInfo
+import com.example.model.ParentsGuideSeverity
 import com.example.model.SeriesDetails
 import com.example.model.SeriesEpisode
 import com.example.model.SeriesSeason
@@ -35,6 +37,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -63,6 +66,15 @@ class IptvRepository(context: Context) {
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
+
+    private val metadataHttpClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val parentsGuideCache = ConcurrentHashMap<String, ParentsGuideInfo>()
 
     // Firebase Firestore Cloud Sync
     private val firestore: FirebaseFirestore? by lazy {
@@ -450,6 +462,201 @@ class IptvRepository(context: Context) {
 
     // ==================== END CLOUD SYNC ENGINE ====================
 
+    // ==================== IMDB PARENTS GUIDE ENGINE ====================
+
+    private fun extractCleanTitleAndYear(rawTitle: String, fallbackYear: String? = null): Pair<String, String?> {
+        val yearRegex = Regex("""[\[\(]?(19\d{2}|20\d{2})[\]\)]?""")
+        val extractedYear = fallbackYear?.take(4)?.takeIf { it.length == 4 }
+            ?: yearRegex.find(rawTitle)?.groupValues?.getOrNull(1)
+
+        var cleaned = rawTitle
+            .replace(Regex("""\[[^\]]*]"""), " ")
+            .replace(Regex("""\((?:19|20)\d{2}\)"""), " ")
+            .replace(Regex("""\b(?:4K|UHD|FHD|HD|SD|1080p|720p|2160p|HEVC|H265|H264|Multi-Sub|Dubbed|Subbed|Arabic|English)\b""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .trim('-', '|', ':')
+            .trim()
+
+        if (cleaned.isBlank()) cleaned = rawTitle.trim()
+        return cleaned to extractedYear
+    }
+
+    private fun parseSeverityFromHtmlSection(sectionText: String): ParentsGuideSeverity {
+        val lower = sectionText.lowercase(Locale.US)
+        return when {
+            lower.contains("severe") -> ParentsGuideSeverity.SEVERE
+            lower.contains("moderate") -> ParentsGuideSeverity.MODERATE
+            lower.contains("mild") -> ParentsGuideSeverity.MILD
+            lower.contains("none") -> ParentsGuideSeverity.NONE
+            else -> ParentsGuideSeverity.UNKNOWN
+        }
+    }
+
+    private suspend fun fetchImdbParentsGuide(
+        rawTitle: String,
+        releaseDate: String? = null,
+        serverAgeRating: String? = null,
+        isSeries: Boolean = false
+    ): ParentsGuideInfo? = withContext(Dispatchers.IO) {
+        val (cleanTitle, year) = extractCleanTitleAndYear(rawTitle, releaseDate)
+        val cacheKey = "${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
+
+        parentsGuideCache[cacheKey]?.let { cached ->
+            return@withContext if (!serverAgeRating.isNullOrBlank() && cached.ageRating.isNullOrBlank()) {
+                cached.copy(ageRating = serverAgeRating)
+            } else {
+                cached
+            }
+        }
+
+        val savedJson = prefs.getString("pg_cache_$cacheKey", null)
+        if (!savedJson.isNullOrBlank()) {
+            try {
+                val obj = JSONObject(savedJson)
+                val info = ParentsGuideInfo(
+                    ageRating = obj.optString("age", "").ifBlank { serverAgeRating },
+                    sexAndNudity = ParentsGuideSeverity.valueOf(obj.optString("sex", "UNKNOWN")),
+                    violenceAndGore = ParentsGuideSeverity.valueOf(obj.optString("violence", "UNKNOWN")),
+                    profanity = ParentsGuideSeverity.valueOf(obj.optString("profanity", "UNKNOWN")),
+                    alcoholDrugsSmoking = ParentsGuideSeverity.valueOf(obj.optString("alcohol", "UNKNOWN")),
+                    frighteningScenes = ParentsGuideSeverity.valueOf(obj.optString("frightening", "UNKNOWN"))
+                )
+                if (info.hasAnyData()) {
+                    parentsGuideCache[cacheKey] = info
+                    return@withContext info
+                }
+            } catch (_: Exception) {}
+        }
+
+        try {
+            val searchQuery = if (!year.isNullOrBlank()) "$cleanTitle $year" else cleanTitle
+            val encodedQuery = URLEncoder.encode(searchQuery, "UTF-8")
+            val firstChar = cleanTitle.firstOrNull { it.isLetterOrDigit() }?.lowercaseChar() ?: 'a'
+            val suggestUrl = "https://v3.sg.media-imdb.com/suggestion/$firstChar/$encodedQuery.json"
+
+            val suggestReq = Request.Builder()
+                .url(suggestUrl)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .header("Accept", "application/json")
+                .build()
+
+            var imdbId: String? = null
+            metadataHttpClient.newCall(suggestReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty()
+                    val arr = JSONObject(body).optJSONArray("d")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            val id = item.optString("id", "")
+                            if (!id.startsWith("tt")) continue
+                            val qid = item.optString("qid", "")
+                            val itemYear = item.optInt("y", 0).toString()
+
+                            val typeMatches = if (isSeries) {
+                                qid.contains("tvSeries", true) || qid.contains("tvMiniSeries", true) || qid.isBlank()
+                            } else {
+                                qid.contains("movie", true) || qid.contains("tvMovie", true) || qid.isBlank()
+                            }
+                            if (typeMatches && (year == null || itemYear == year || imdbId == null)) {
+                                imdbId = id
+                                if (year == null || itemYear == year) break
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (imdbId.isNullOrBlank()) {
+                return@withContext serverAgeRating?.takeIf { it.isNotBlank() }?.let {
+                    ParentsGuideInfo(ageRating = it)
+                }
+            }
+
+            val pgUrl = "https://www.imdb.com/title/$imdbId/parentalguide/"
+            val pgReq = Request.Builder()
+                .url(pgUrl)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .build()
+
+            var html = ""
+            metadataHttpClient.newCall(pgReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    html = resp.body?.string().orEmpty()
+                }
+            }
+
+            if (html.isBlank()) {
+                return@withContext serverAgeRating?.takeIf { it.isNotBlank() }?.let {
+                    ParentsGuideInfo(ageRating = it)
+                }
+            }
+
+            fun extractCategorySeverity(sectionId: String): ParentsGuideSeverity {
+                val idx = html.indexOf(sectionId, ignoreCase = true)
+                if (idx == -1) return ParentsGuideSeverity.UNKNOWN
+                val snippet = html.substring(idx, (idx + 1400).coerceAtMost(html.length))
+                return parseSeverityFromHtmlSection(snippet)
+            }
+
+            val sex = extractCategorySeverity("advisory-nudity")
+                .takeIf { it != ParentsGuideSeverity.UNKNOWN }
+                ?: extractCategorySeverity("Sex &amp; Nudity")
+            val violence = extractCategorySeverity("advisory-violence")
+                .takeIf { it != ParentsGuideSeverity.UNKNOWN }
+                ?: extractCategorySeverity("Violence &amp; Gore")
+            val profanity = extractCategorySeverity("advisory-profanity")
+                .takeIf { it != ParentsGuideSeverity.UNKNOWN }
+                ?: extractCategorySeverity("Profanity")
+            val alcohol = extractCategorySeverity("advisory-alcohol")
+                .takeIf { it != ParentsGuideSeverity.UNKNOWN }
+                ?: extractCategorySeverity("Alcohol, Drugs &amp; Smoking")
+            val frightening = extractCategorySeverity("advisory-frightening")
+                .takeIf { it != ParentsGuideSeverity.UNKNOWN }
+                ?: extractCategorySeverity("Frightening &amp; Intense Scenes")
+
+            var detectedCert = serverAgeRating?.takeIf { it.isNotBlank() }
+            if (detectedCert.isNullOrBlank()) {
+                val certMatch = Regex("""United States:(?:<[^>]+>|\s)*([A-Z0-9-]{1,8})""").find(html)
+                    ?: Regex("""certificate"\s*:\s*"([A-Z0-9-]{1,8})"""").find(html)
+                detectedCert = certMatch?.groupValues?.getOrNull(1)?.takeIf {
+                    it in setOf("G", "PG", "PG-13", "R", "NC-17", "TV-Y", "TV-Y7", "TV-G", "TV-PG", "TV-14", "TV-MA")
+                }
+            }
+
+            val result = ParentsGuideInfo(
+                ageRating = detectedCert,
+                sexAndNudity = sex,
+                violenceAndGore = violence,
+                profanity = profanity,
+                alcoholDrugsSmoking = alcohol,
+                frighteningScenes = frightening
+            )
+
+            if (result.hasAnyData()) {
+                parentsGuideCache[cacheKey] = result
+                val jsonCache = JSONObject().apply {
+                    put("age", result.ageRating ?: "")
+                    put("sex", result.sexAndNudity.name)
+                    put("violence", result.violenceAndGore.name)
+                    put("profanity", result.profanity.name)
+                    put("alcohol", result.alcoholDrugsSmoking.name)
+                    put("frightening", result.frighteningScenes.name)
+                }.toString()
+                prefs.edit().putString("pg_cache_$cacheKey", jsonCache).apply()
+                return@withContext result
+            }
+        } catch (_: Exception) {}
+
+        serverAgeRating?.takeIf { it.isNotBlank() }?.let {
+            ParentsGuideInfo(ageRating = it)
+        }
+    }
+
+    // ==================== END IMDB PARENTS GUIDE ENGINE ====================
+
     private fun normalizeServerUrl(raw: String): String {
         var clean = raw.trim().trimEnd('/')
         if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true)) {
@@ -823,7 +1030,6 @@ class IptvRepository(context: Context) {
                 .substringBefore(" - ")
                 .trim()
 
-            // المطابقة الدقيقة للنسخة الفعلية التي اختارها المستخدم (وليس أول نسخة عشوائية في الفهرس)
             val exactCatalogSeries = parentSeries
                 ?: allSeriesList.firstOrNull { it.id == item.id }
                 ?: allSeriesList.firstOrNull {
@@ -843,7 +1049,6 @@ class IptvRepository(context: Context) {
                 it.isNotBlank() && !it.startsWith("Season", true) && !it.startsWith("الموسم")
             } ?: if (isAr) "مسلسل" else "TV Series"
 
-            // نحذف فقط السجل القديم لنفس معرّف المسلسل (resolvedSeriesId) حتى لا يتداخل مع النسخ الأخرى
             current.removeAll { existing ->
                 existing.type == IptvType.SERIES && (
                     existing.id == resolvedSeriesId ||
@@ -1361,7 +1566,13 @@ class IptvRepository(context: Context) {
                 seriesId = rawSeriesId
             )
             if (details != null && details.seasons.isNotEmpty()) {
-                return@withContext Result.success(details)
+                val pg = fetchImdbParentsGuide(
+                    rawTitle = details.title.ifBlank { seriesItem.name },
+                    releaseDate = details.releaseDate,
+                    serverAgeRating = details.parentsGuide?.ageRating,
+                    isSeries = true
+                )
+                return@withContext Result.success(details.copy(parentsGuide = pg))
             }
         }
 
@@ -1403,6 +1614,13 @@ class IptvRepository(context: Context) {
             )
         }
 
+        val pg = fetchImdbParentsGuide(
+            rawTitle = targetTitle,
+            releaseDate = null,
+            serverAgeRating = null,
+            isSeries = true
+        )
+
         Result.success(
             SeriesDetails(
                 seriesId = seriesItem.id,
@@ -1411,13 +1629,26 @@ class IptvRepository(context: Context) {
                 backdropUrl = seriesItem.logoUrl,
                 plot = if (isAr) "تصفح المواسم والحلقات لمسلسل $targetTitle" else "Stream seasons and episodes for $targetTitle.",
                 rating = seriesItem.rating,
-                seasons = seasons
+                seasons = seasons,
+                parentsGuide = pg
             )
         )
     }
 
     suspend fun getMovieDetails(movieItem: IptvItem): MovieDetailsInfo = withContext(Dispatchers.IO) {
         val active = _activeSource.value
+        var resolvedTitle = movieItem.name
+        var resolvedCover = movieItem.logoUrl
+        var resolvedBackdrop = movieItem.logoUrl
+        var resolvedPlot: String? = null
+        var resolvedCast: String? = null
+        var resolvedDirector: String? = null
+        var resolvedGenre: String? = movieItem.group
+        var resolvedReleaseDate: String? = null
+        var resolvedDuration: String? = null
+        var resolvedRating: String? = movieItem.rating
+        var serverMpaaRating: String? = null
+
         if (active != null && active.type == SourceType.XTREAM_CODES) {
             try {
                 val rawVodId = movieItem.id
@@ -1455,26 +1686,27 @@ class IptvRepository(context: Context) {
                                     .ifBlank { movieItem.logoUrl ?: "" }
                                     .ifBlank { null }
 
-                                return@withContext MovieDetailsInfo(
-                                    movieId = movieItem.id,
-                                    title = movieData?.optString("name", "")?.ifBlank { null }
-                                        ?: info.optString("name", "").ifBlank { movieItem.name },
-                                    coverUrl = cover,
-                                    backdropUrl = backdrop ?: cover,
-                                    plot = info.optString("plot", "")
-                                        .ifBlank { info.optString("description", "") }
-                                        .ifBlank { null },
-                                    cast = info.optString("cast", "")
-                                        .ifBlank { info.optString("actors", "") }
-                                        .ifBlank { null },
-                                    director = info.optString("director", "").ifBlank { null },
-                                    genre = info.optString("genre", "").ifBlank { movieItem.group },
-                                    releaseDate = info.optString("releasedate", "")
-                                        .ifBlank { info.optString("releaseDate", "") }
-                                        .ifBlank { null },
-                                    duration = info.optString("duration", "").ifBlank { null },
-                                    rating = info.optString("rating", "").ifBlank { movieItem.rating }
-                                )
+                                resolvedTitle = movieData?.optString("name", "")?.ifBlank { null }
+                                    ?: info.optString("name", "").ifBlank { movieItem.name }
+                                resolvedCover = cover
+                                resolvedBackdrop = backdrop ?: cover
+                                resolvedPlot = info.optString("plot", "")
+                                    .ifBlank { info.optString("description", "") }
+                                    .ifBlank { null }
+                                resolvedCast = info.optString("cast", "")
+                                    .ifBlank { info.optString("actors", "") }
+                                    .ifBlank { null }
+                                resolvedDirector = info.optString("director", "").ifBlank { null }
+                                resolvedGenre = info.optString("genre", "").ifBlank { movieItem.group }
+                                resolvedReleaseDate = info.optString("releasedate", "")
+                                    .ifBlank { info.optString("releaseDate", "") }
+                                    .ifBlank { null }
+                                resolvedDuration = info.optString("duration", "").ifBlank { null }
+                                resolvedRating = info.optString("rating", "").ifBlank { movieItem.rating }
+                                serverMpaaRating = info.optString("mpaa_rating", "")
+                                    .ifBlank { info.optString("age", "") }
+                                    .ifBlank { info.optString("rating_mpaa", "") }
+                                    .ifBlank { null }
                             }
                         }
                     }
@@ -1482,18 +1714,26 @@ class IptvRepository(context: Context) {
             } catch (_: Exception) {}
         }
 
+        val parentsGuide = fetchImdbParentsGuide(
+            rawTitle = resolvedTitle,
+            releaseDate = resolvedReleaseDate,
+            serverAgeRating = serverMpaaRating,
+            isSeries = false
+        )
+
         MovieDetailsInfo(
             movieId = movieItem.id,
-            title = movieItem.name,
-            coverUrl = movieItem.logoUrl,
-            backdropUrl = movieItem.logoUrl,
-            plot = null,
-            cast = null,
-            director = null,
-            genre = movieItem.group,
-            releaseDate = null,
-            duration = null,
-            rating = movieItem.rating
+            title = resolvedTitle,
+            coverUrl = resolvedCover,
+            backdropUrl = resolvedBackdrop,
+            plot = resolvedPlot,
+            cast = resolvedCast,
+            director = resolvedDirector,
+            genre = resolvedGenre,
+            releaseDate = resolvedReleaseDate,
+            duration = resolvedDuration,
+            rating = resolvedRating,
+            parentsGuide = parentsGuide
         )
     }
 
@@ -1591,5 +1831,6 @@ data class MovieDetailsInfo(
     val genre: String? = null,
     val releaseDate: String? = null,
     val duration: String? = null,
-    val rating: String? = null
+    val rating: String? = null,
+    val parentsGuide: ParentsGuideInfo? = null
 )
