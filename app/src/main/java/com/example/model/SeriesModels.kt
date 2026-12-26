@@ -1,5 +1,31 @@
 package com.example.model
 
+enum class ParentsGuideSeverity {
+    NONE,
+    MILD,
+    MODERATE,
+    SEVERE,
+    UNKNOWN
+}
+
+data class ParentsGuideInfo(
+    val ageRating: String? = null,
+    val sexAndNudity: ParentsGuideSeverity = ParentsGuideSeverity.UNKNOWN,
+    val violenceAndGore: ParentsGuideSeverity = ParentsGuideSeverity.UNKNOWN,
+    val profanity: ParentsGuideSeverity = ParentsGuideSeverity.UNKNOWN,
+    val alcoholDrugsSmoking: ParentsGuideSeverity = ParentsGuideSeverity.UNKNOWN,
+    val frighteningScenes: ParentsGuideSeverity = ParentsGuideSeverity.UNKNOWN
+) {
+    fun hasAnyData(): Boolean {
+        return !ageRating.isNullOrBlank() ||
+            sexAndNudity != ParentsGuideSeverity.UNKNOWN ||
+            violenceAndGore != ParentsGuideSeverity.UNKNOWN ||
+            profanity != ParentsGuideSeverity.UNKNOWN ||
+            alcoholDrugsSmoking != ParentsGuideSeverity.UNKNOWN ||
+            frighteningScenes != ParentsGuideSeverity.UNKNOWN
+    }
+}
+
 data class SeriesEpisode(
     val id: String,
     val seriesId: String,
@@ -45,5 +71,6 @@ data class SeriesDetails(
     val genre: String? = null,
     val releaseDate: String? = null,
     val rating: String? = null,
-    val seasons: List<SeriesSeason>
+    val seasons: List<SeriesSeason>,
+    val parentsGuide: ParentsGuideInfo? = null
 )
