@@ -28,10 +28,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -581,7 +581,6 @@ class IptvRepository(context: Context) {
                 return@withContext ParentsGuideInfo(ageRating = serverAgeRating?.takeIf { it.isNotBlank() })
             }
 
-            // طلب POST رسمي إلى IMDb GraphQL API
             val queryStr = """
                 query TitleParentsGuide {
                   title(id: "$imdbId") {
@@ -600,8 +599,8 @@ class IptvRepository(context: Context) {
                 put("query", queryStr)
             }.toString()
 
-            val mediaType = MediaType.parse("application/json; charset=utf-8")
-            val requestBody = RequestBody.create(mediaType, postBodyJson)
+            val mediaType = "application/json; charset=utf-8".toMediaType()
+            val requestBody = postBodyJson.toRequestBody(mediaType)
 
             val gqlReq = Request.Builder()
                 .url("https://caching.graphql.imdb.com/")
