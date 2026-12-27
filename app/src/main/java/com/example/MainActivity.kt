@@ -336,7 +336,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     lastBrowseScreenState
                 }
-                mainViewModel.navigateTo(target)
+                mainViewModel.navigateTo(target, preserveCategoryState = true)
             }
             screen == Screen.PLAYER -> {
                 mainViewModel.dismissConnectionWarning()
@@ -346,24 +346,30 @@ class MainActivity : ComponentActivity() {
                 } else {
                     lastBrowseScreenState
                 }
-                mainViewModel.navigateTo(target)
+                mainViewModel.navigateTo(target, preserveCategoryState = true)
             }
             screen == Screen.SERIES_DETAIL -> {
                 val returnTarget = when (previousScreenBeforeSeriesDetailState) {
                     Screen.HISTORY, Screen.DASHBOARD, Screen.SERIES -> previousScreenBeforeSeriesDetailState
                     else -> Screen.SERIES
                 }
-                mainViewModel.navigateTo(returnTarget)
+                mainViewModel.navigateTo(returnTarget, preserveCategoryState = true)
             }
             screen == Screen.MOVIE_DETAIL -> {
                 val returnTarget = when (previousScreenBeforeMovieDetailState) {
                     Screen.HISTORY, Screen.DASHBOARD, Screen.MOVIES -> previousScreenBeforeMovieDetailState
                     else -> Screen.MOVIES
                 }
-                mainViewModel.navigateTo(returnTarget)
+                mainViewModel.navigateTo(returnTarget, preserveCategoryState = true)
             }
             screen != Screen.DASHBOARD -> {
-                mainViewModel.navigateTo(Screen.DASHBOARD)
+                if ((screen == Screen.MOVIES || screen == Screen.SERIES || screen == Screen.LIVE_CHANNELS) &&
+                    mainViewModel.isCategoryItemsOpen.value
+                ) {
+                    mainViewModel.setCategoryItemsOpen(false)
+                } else {
+                    mainViewModel.navigateTo(Screen.DASHBOARD)
+                }
             }
             else -> {
                 showExitDialogState = true
@@ -515,6 +521,7 @@ fun HypnoStreamApp(
     val filteredItems by viewModel.currentFilteredItems.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val selectedCategory by viewModel.selectedCategory.collectAsState()
+    val isCategoryItemsOpen by viewModel.isCategoryItemsOpen.collectAsState()
     val playerUiState by viewModel.playerUiState.collectAsState()
     val selectedMovie by viewModel.selectedMovie.collectAsState()
     val movieDetails by viewModel.movieDetails.collectAsState()
@@ -754,6 +761,7 @@ fun HypnoStreamApp(
                         items = filteredItems,
                         searchQuery = searchQuery,
                         selectedCategory = selectedCategory,
+                        isCategoryItemsOpen = isCategoryItemsOpen,
                         totalCount = when (displayedBrowseScreen) {
                             Screen.LIVE_CHANNELS -> totalLiveCount
                             Screen.MOVIES -> totalMoviesCount
@@ -768,6 +776,7 @@ fun HypnoStreamApp(
                         },
                         onSearchChange = { viewModel.setSearchQuery(it) },
                         onCategoryChange = { viewModel.setSelectedCategory(it) },
+                        onCategoryItemsOpenChange = { viewModel.setCategoryItemsOpen(it) },
                         onLoadMore = { viewModel.loadMoreItems() },
                         onPlayItem = { item ->
                             if (item.type == IptvType.MOVIE || displayedBrowseScreen == Screen.MOVIES) {
