@@ -68,6 +68,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedCategory = MutableStateFlow("All")
     val selectedCategory: StateFlow<String> = _selectedCategory.asStateFlow()
 
+    private val _isCategoryItemsOpen = MutableStateFlow(false)
+    val isCategoryItemsOpen: StateFlow<Boolean> = _isCategoryItemsOpen.asStateFlow()
+
     private val _displayLimit = MutableStateFlow(120)
     val displayLimit: StateFlow<Int> = _displayLimit.asStateFlow()
 
@@ -93,7 +96,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             onMoviePlaybackCompleted(endedMovie)
         }
 
-        // ربط حفظ واسترجاع نقاط التوقف مع Firebase Cloud Firestore عبر المستودع
         playerManager.onProgressSyncToCloud = { item, positionMs, durationMs ->
             repository.savePlaybackProgress(item, positionMs, durationMs)
         }
@@ -305,7 +307,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    fun navigateTo(screen: Screen) {
+    fun setCategoryItemsOpen(isOpen: Boolean) {
+        _isCategoryItemsOpen.value = isOpen
+        if (!isOpen) {
+            _searchQuery.value = ""
+        }
+    }
+
+    fun navigateTo(screen: Screen, preserveCategoryState: Boolean = false) {
         if (_currentScreen.value != screen) {
             val previousScreen = _currentScreen.value
             _screenHistory.add(previousScreen)
@@ -320,9 +329,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 screen == Screen.HISTORY
             if (isMainBrowseTab && screen != _lastBrowseScreen.value) {
                 _lastBrowseScreen.value = screen
-                _searchQuery.value = ""
-                _selectedCategory.value = "All"
-                _displayLimit.value = 120
+                if (!preserveCategoryState) {
+                    _searchQuery.value = ""
+                    _selectedCategory.value = "All"
+                    _isCategoryItemsOpen.value = false
+                    _displayLimit.value = 120
+                }
             }
         }
     }
@@ -378,6 +390,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSelectedCategory(cat: String) {
         _selectedCategory.value = cat
+        _isCategoryItemsOpen.value = true
         _displayLimit.value = 120
     }
 
