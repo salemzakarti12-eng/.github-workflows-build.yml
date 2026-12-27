@@ -75,7 +75,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -165,10 +164,12 @@ fun ContentBrowserScreen(
     items: List<IptvItem>,
     searchQuery: String,
     selectedCategory: String,
+    isCategoryItemsOpen: Boolean,
     totalCount: Int,
     favoriteCount: Int,
     onSearchChange: (String) -> Unit,
     onCategoryChange: (String) -> Unit,
+    onCategoryItemsOpenChange: (Boolean) -> Unit,
     onLoadMore: () -> Unit,
     onPlayItem: (IptvItem) -> Unit,
     onOpenSeries: (IptvItem) -> Unit,
@@ -187,8 +188,7 @@ fun ContentBrowserScreen(
     val isTv = LocalIsTelevision.current
     val useSideCategoryPanel = !isTv && (isLandscape || isTablet)
 
-    // للتلفزيون فقط: البدء بصفحة التصنيفات الكاملة وحفظ الحالة عند الانتقال والرجوع
-    var tvShowCategoriesPage by rememberSaveable(screen.name) { mutableStateOf(true) }
+    val tvShowCategoriesPage = !isCategoryItemsOpen
 
     val sectionColors = remember(screen) { getSectionThemeColors(screen) }
     val typeFavCount = favoriteCount
@@ -266,7 +266,7 @@ fun ContentBrowserScreen(
         if (searchQuery.isNotEmpty()) {
             onSearchChange("")
         }
-        tvShowCategoriesPage = true
+        onCategoryItemsOpenChange(false)
     }
 
     if (isTv) {
@@ -447,7 +447,7 @@ fun ContentBrowserScreen(
                                 focusRequester = firstCategoryFocus,
                                 onClick = {
                                     onCategoryChange("All")
-                                    tvShowCategoriesPage = false
+                                    onCategoryItemsOpenChange(true)
                                 }
                             )
                         }
@@ -461,7 +461,7 @@ fun ContentBrowserScreen(
                                 isFavoriteTile = true,
                                 onClick = {
                                     onCategoryChange("Favorites")
-                                    tvShowCategoriesPage = false
+                                    onCategoryItemsOpenChange(true)
                                 }
                             )
                         }
@@ -477,7 +477,7 @@ fun ContentBrowserScreen(
                                 sectionColors = sectionColors,
                                 onClick = {
                                     onCategoryChange(category.name)
-                                    tvShowCategoriesPage = false
+                                    onCategoryItemsOpenChange(true)
                                 }
                             )
                         }
