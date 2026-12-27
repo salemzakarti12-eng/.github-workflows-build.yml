@@ -947,7 +947,7 @@ fun MovieDetailScreen(
 @Composable
 private fun AgeRatingBadge(cert: String) {
     val upper = cert.uppercase()
-    val isMature = upper in setOf("R", "NC-17", "TV-MA", "18+", "18")
+    val isMature = upper in setOf("R", "NC-17", "TV-MA", "18+", "18", "17+", "16+")
     val badgeColor = if (isMature) Color(0xFFEF4444) else AccentCyan
 
     Surface(
@@ -1061,7 +1061,7 @@ private fun ParentsGuideCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = if (isAr) "الرقابة الأبوية • IMDb Parents Guide" else "Parents Guide • IMDb",
+                        text = if (isAr) "الرقابة الأبوية • Parents Guide" else "Parents Guide",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = AccentCyan
@@ -1100,7 +1100,7 @@ private fun ParentsGuideCard(
                 }
             } else {
                 Text(
-                    text = if (isAr) "لم يتم إضافة تفاصيل الرقابة الأبوية لهذا العمل في IMDb حتى الآن." else "No IMDb Parents Guide ratings submitted for this title yet.",
+                    text = if (isAr) "لم يتوفر تقييم رقابة أبوية مفصل لهذا العمل بعد." else "Detailed parents guide is not available for this title yet.",
                     fontSize = 13.sp,
                     color = Slate400
                 )
