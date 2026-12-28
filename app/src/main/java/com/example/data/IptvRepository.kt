@@ -75,6 +75,7 @@ class IptvRepository(context: Context) {
         .build()
 
     private val parentsGuideCache = ConcurrentHashMap<String, ParentsGuideInfo>()
+    private val originCache = ConcurrentHashMap<String, String>()
 
     // Firebase Firestore Cloud Sync
     private val firestore: FirebaseFirestore? by lazy {
@@ -462,7 +463,61 @@ class IptvRepository(context: Context) {
 
     // ==================== END CLOUD SYNC ENGINE ====================
 
-    // ==================== MULTI-SOURCE PARENTS GUIDE ENGINE (CSM + TVMAZE + GENRE FALLBACK) ====================
+    // ==================== ORIGIN COUNTRY & MULTI-SOURCE PARENTS GUIDE ENGINE ====================
+
+    private fun resolveOriginTag(vararg hints: String?): String? {
+        val combined = hints.filterNotNull().joinToString(" ").lowercase(Locale.US)
+        if (combined.isBlank()) return null
+
+        return when {
+            combined.contains("korea") || combined.contains("korean") || combined.contains("k-drama") ||
+                combined.contains("kdrama") || combined.contains("كوري") -> "KR"
+
+            combined.contains("india") || combined.contains("indian") || combined.contains("bollywood") ||
+                combined.contains("hindi") || combined.contains("tamil") || combined.contains("telugu") ||
+                combined.contains("هندي") -> "IN"
+
+            combined.contains("spain") || combined.contains("spanish") || combined.contains("español") ||
+                combined.contains("latino") || combined.contains("إسباني") || combined.contains("اسباني") -> "ES"
+
+            combined.contains("japan") || combined.contains("japanese") || combined.contains("anime") ||
+                combined.contains("ياباني") || combined.contains("انمي") || combined.contains("أنمي") -> "JP"
+
+            combined.contains("united kingdom") || combined.contains("british") || combined.contains("england") ||
+                Regex("""\b(?:uk|gb|bbc|itv)\b""").containsMatchIn(combined) ||
+                combined.contains("بريطاني") -> "GB"
+
+            combined.contains("turkey") || combined.contains("turkish") || combined.contains("تركي") -> "TR"
+
+            combined.contains("arabic") || combined.contains("egypt") || combined.contains("saudi") ||
+                combined.contains("lebanon") || combined.contains("syria") || combined.contains("gulf") ||
+                combined.contains("عربي") || combined.contains("مصري") || combined.contains("خليجي") ||
+                combined.contains("سوري") -> "AR"
+
+            combined.contains("france") || combined.contains("french") || combined.contains("فرنسي") -> "FR"
+            combined.contains("germany") || combined.contains("german") || combined.contains("ألماني") -> "DE"
+            combined.contains("italy") || combined.contains("italian") || combined.contains("إيطالي") -> "IT"
+            combined.contains("mexico") || combined.contains("mexican") || combined.contains("مكسيكي") -> "MX"
+            combined.contains("russia") || combined.contains("russian") || combined.contains("روسي") -> "RU"
+            combined.contains("china") || combined.contains("chinese") || combined.contains("صيني") -> "CN"
+            combined.contains("thailand") || combined.contains("thai") || combined.contains("تايلاندي") -> "TH"
+
+            combined.contains("united states") || combined.contains("american") ||
+                Regex("""\b(?:us|usa)\b""").containsMatchIn(combined) ||
+                combined.contains("أمريكي") || combined.contains("امريكي") -> "US"
+
+            else -> null
+        }
+    }
+
+    private fun attachOriginToGenre(cleanGenre: String?, originTag: String?): String? {
+        val g = cleanGenre.orEmpty().trim()
+        return if (!originTag.isNullOrBlank()) {
+            "ORIGIN:$originTag|$g"
+        } else {
+            g.ifBlank { null }
+        }
+    }
 
     private fun extractCleanTitleAndYear(rawTitle: String, fallbackYear: String? = null): Pair<String, String?> {
         val yearRegex = Regex("""[\[\(\-–—]?\s*(19\d{2}|20\d{2})\s*[\]\)]?""")
@@ -655,9 +710,10 @@ class IptvRepository(context: Context) {
         isSeries: Boolean,
         genre: String?,
         fallbackCert: String?
-    ): ParentsGuideInfo? {
+    ): Pair<ParentsGuideInfo?, String?> {
         var detectedRating = fallbackCert?.takeIf { it.isNotBlank() }
         var detectedGenres = genre.orEmpty()
+        var tvMazeOriginRaw: String? = null
 
         if (isSeries) {
             try {
@@ -673,6 +729,19 @@ class IptvRepository(context: Context) {
                         val body = resp.body?.string().orEmpty()
                         if (body.isNotBlank()) {
                             val obj = JSONObject(body)
+                            val lang = obj.optString("language", "")
+                            val netCountry = obj.optJSONObject("network")
+                                ?.optJSONObject("country")
+                                ?.optString("name", "")
+                                .orEmpty()
+                            val webCountry = obj.optJSONObject("webChannel")
+                                ?.optJSONObject("country")
+                                ?.optString("name", "")
+                                .orEmpty()
+                            tvMazeOriginRaw = listOf(netCountry, webCountry, lang)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" ")
+
                             val genresArr = obj.optJSONArray("genres")
                             if (genresArr != null && genresArr.length() > 0) {
                                 val list = mutableListOf<String>()
@@ -722,7 +791,7 @@ class IptvRepository(context: Context) {
         val isKidsOrFamily = detectedRating in setOf("G", "PG", "TV-G", "TV-Y") ||
             gLower.contains("children") || gLower.contains("kids") || gLower.contains("family")
 
-        return when {
+        val pgInfo = when {
             isAdult -> ParentsGuideInfo(
                 ageRating = taggedEstimatedRating,
                 sexAndNudity = ParentsGuideSeverity.MODERATE,
@@ -764,6 +833,8 @@ class IptvRepository(context: Context) {
                 frighteningScenes = ParentsGuideSeverity.NONE
             )
         }
+
+        return pgInfo to tvMazeOriginRaw
     }
 
     private suspend fun fetchImdbParentsGuide(
@@ -771,17 +842,24 @@ class IptvRepository(context: Context) {
         releaseDate: String? = null,
         serverAgeRating: String? = null,
         isSeries: Boolean = false,
-        genre: String? = null
-    ): ParentsGuideInfo = withContext(Dispatchers.IO) {
+        genre: String? = null,
+        groupName: String? = null,
+        serverCountry: String? = null
+    ): Pair<ParentsGuideInfo, String?> = withContext(Dispatchers.IO) {
         val (cleanTitle, year) = extractCleanTitleAndYear(rawTitle, releaseDate)
-        val cacheKey = "v11_hybrid_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
+        val cacheKey = "v12_hybrid_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
+
+        var detectedOrigin = originCache[cacheKey]
+            ?: resolveOriginTag(serverCountry, groupName, rawTitle)
 
         parentsGuideCache[cacheKey]?.let { cached ->
-            return@withContext if (!serverAgeRating.isNullOrBlank() && cached.ageRating.isNullOrBlank()) {
+            val resolvedPg = if (!serverAgeRating.isNullOrBlank() && cached.ageRating.isNullOrBlank()) {
                 cached.copy(ageRating = serverAgeRating)
             } else {
                 cached
             }
+            if (detectedOrigin != null) originCache[cacheKey] = detectedOrigin
+            return@withContext resolvedPg to detectedOrigin
         }
 
         val savedJson = prefs.getString("pg_cache_$cacheKey", null)
@@ -796,9 +874,11 @@ class IptvRepository(context: Context) {
                     alcoholDrugsSmoking = ParentsGuideSeverity.valueOf(obj.optString("alcohol", "UNKNOWN")),
                     frighteningScenes = ParentsGuideSeverity.valueOf(obj.optString("frightening", "UNKNOWN"))
                 )
+                val savedOrigin = obj.optString("origin", "").ifBlank { detectedOrigin }
                 if (info.hasAnyData()) {
                     parentsGuideCache[cacheKey] = info
-                    return@withContext info
+                    if (!savedOrigin.isNullOrBlank()) originCache[cacheKey] = savedOrigin
+                    return@withContext info to savedOrigin
                 }
             } catch (_: Exception) {}
         }
@@ -811,7 +891,12 @@ class IptvRepository(context: Context) {
         )
 
         if (csmResult != null && csmResult.hasAnyData()) {
+            if (detectedOrigin == null) {
+                val (_, tvMazeRaw) = fetchFallbackFromTvMazeAndGenres(cleanTitle, isSeries, genre, serverAgeRating)
+                detectedOrigin = resolveOriginTag(tvMazeRaw, groupName, rawTitle)
+            }
             parentsGuideCache[cacheKey] = csmResult
+            if (!detectedOrigin.isNullOrBlank()) originCache[cacheKey] = detectedOrigin
             val jsonCache = JSONObject().apply {
                 put("age", csmResult.ageRating ?: "")
                 put("sex", csmResult.sexAndNudity.name)
@@ -819,19 +904,24 @@ class IptvRepository(context: Context) {
                 put("profanity", csmResult.profanity.name)
                 put("alcohol", csmResult.alcoholDrugsSmoking.name)
                 put("frightening", csmResult.frighteningScenes.name)
+                put("origin", detectedOrigin ?: "")
             }.toString()
             prefs.edit().putString("pg_cache_$cacheKey", jsonCache).apply()
-            return@withContext csmResult
+            return@withContext csmResult to detectedOrigin
         }
 
-        val fallbackInfo = fetchFallbackFromTvMazeAndGenres(
+        val (fallbackInfo, tvMazeOriginRaw) = fetchFallbackFromTvMazeAndGenres(
             cleanTitle = cleanTitle,
             isSeries = isSeries,
             genre = genre,
             fallbackCert = serverAgeRating
         )
+        if (detectedOrigin == null) {
+            detectedOrigin = resolveOriginTag(tvMazeOriginRaw, groupName, rawTitle)
+        }
         if (fallbackInfo != null && fallbackInfo.hasAnyData()) {
             parentsGuideCache[cacheKey] = fallbackInfo
+            if (!detectedOrigin.isNullOrBlank()) originCache[cacheKey] = detectedOrigin
             val jsonCache = JSONObject().apply {
                 put("age", fallbackInfo.ageRating ?: "")
                 put("sex", fallbackInfo.sexAndNudity.name)
@@ -839,12 +929,13 @@ class IptvRepository(context: Context) {
                 put("profanity", fallbackInfo.profanity.name)
                 put("alcohol", fallbackInfo.alcoholDrugsSmoking.name)
                 put("frightening", fallbackInfo.frighteningScenes.name)
+                put("origin", detectedOrigin ?: "")
             }.toString()
             prefs.edit().putString("pg_cache_$cacheKey", jsonCache).apply()
-            return@withContext fallbackInfo
+            return@withContext fallbackInfo to detectedOrigin
         }
 
-        ParentsGuideInfo(ageRating = serverAgeRating?.takeIf { it.isNotBlank() })
+        ParentsGuideInfo(ageRating = serverAgeRating?.takeIf { it.isNotBlank() }) to detectedOrigin
     }
 
     // ==================== END PARENTS GUIDE ENGINE ====================
@@ -1758,14 +1849,29 @@ class IptvRepository(context: Context) {
                 seriesId = rawSeriesId
             )
             if (details != null && details.seasons.isNotEmpty()) {
-                val pg = fetchImdbParentsGuide(
+                val rawGenreStr = details.genre.orEmpty()
+                val extractedCountry = if (rawGenreStr.startsWith("COUNTRY:")) {
+                    rawGenreStr.removePrefix("COUNTRY:").substringBefore("|").trim().takeIf { it.isNotBlank() }
+                } else null
+                val cleanGenreStr = if (rawGenreStr.startsWith("COUNTRY:")) {
+                    rawGenreStr.substringAfter("|", "").trim()
+                } else rawGenreStr
+
+                val (pg, originTag) = fetchImdbParentsGuide(
                     rawTitle = details.title.ifBlank { seriesItem.name },
                     releaseDate = details.releaseDate,
                     serverAgeRating = details.parentsGuide?.ageRating,
                     isSeries = true,
-                    genre = details.genre ?: seriesItem.group
+                    genre = cleanGenreStr.ifBlank { seriesItem.group },
+                    groupName = seriesItem.group,
+                    serverCountry = extractedCountry
                 )
-                return@withContext Result.success(details.copy(parentsGuide = pg))
+                return@withContext Result.success(
+                    details.copy(
+                        genre = attachOriginToGenre(cleanGenreStr.ifBlank { seriesItem.group }, originTag),
+                        parentsGuide = pg
+                    )
+                )
             }
         }
 
@@ -1807,12 +1913,13 @@ class IptvRepository(context: Context) {
             )
         }
 
-        val pg = fetchImdbParentsGuide(
+        val (pg, originTag) = fetchImdbParentsGuide(
             rawTitle = targetTitle,
             releaseDate = null,
             serverAgeRating = null,
             isSeries = true,
-            genre = seriesItem.group
+            genre = seriesItem.group,
+            groupName = seriesItem.group
         )
 
         Result.success(
@@ -1823,6 +1930,7 @@ class IptvRepository(context: Context) {
                 backdropUrl = seriesItem.logoUrl,
                 plot = if (isAr) "تصفح المواسم والحلقات لمسلسل $targetTitle" else "Stream seasons and episodes for $targetTitle.",
                 rating = seriesItem.rating,
+                genre = attachOriginToGenre(seriesItem.group, originTag),
                 seasons = seasons,
                 parentsGuide = pg
             )
@@ -1842,6 +1950,7 @@ class IptvRepository(context: Context) {
         var resolvedDuration: String? = null
         var resolvedRating: String? = movieItem.rating
         var serverMpaaRating: String? = null
+        var serverCountry: String? = null
 
         if (active != null && active.type == SourceType.XTREAM_CODES) {
             try {
@@ -1901,6 +2010,9 @@ class IptvRepository(context: Context) {
                                     .ifBlank { info.optString("age", "") }
                                     .ifBlank { info.optString("rating_mpaa", "") }
                                     .ifBlank { null }
+                                serverCountry = info.optString("country", "")
+                                    .ifBlank { info.optString("language", "") }
+                                    .ifBlank { null }
                             }
                         }
                     }
@@ -1908,12 +2020,14 @@ class IptvRepository(context: Context) {
             } catch (_: Exception) {}
         }
 
-        val parentsGuide = fetchImdbParentsGuide(
+        val (parentsGuide, originTag) = fetchImdbParentsGuide(
             rawTitle = resolvedTitle,
             releaseDate = resolvedReleaseDate,
             serverAgeRating = serverMpaaRating,
             isSeries = false,
-            genre = resolvedGenre
+            genre = resolvedGenre,
+            groupName = movieItem.group,
+            serverCountry = serverCountry
         )
 
         MovieDetailsInfo(
@@ -1924,7 +2038,7 @@ class IptvRepository(context: Context) {
             plot = resolvedPlot,
             cast = resolvedCast,
             director = resolvedDirector,
-            genre = resolvedGenre,
+            genre = attachOriginToGenre(resolvedGenre, originTag),
             releaseDate = resolvedReleaseDate,
             duration = resolvedDuration,
             rating = resolvedRating,
