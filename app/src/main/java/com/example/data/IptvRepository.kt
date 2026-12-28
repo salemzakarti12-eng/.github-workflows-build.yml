@@ -679,10 +679,10 @@ class IptvRepository(context: Context) {
                                 for (i in 0 until genresArr.length()) {
                                     list.add(genresArr.optString(i))
                                 }
-                                if (detectedGenres.isBlank()) {
-                                    detectedGenres = list.joinToString(", ")
+                                detectedGenres = if (detectedGenres.isBlank()) {
+                                    list.joinToString(", ")
                                 } else {
-                                    detectedGenres = "$detectedGenres, ${list.joinToString(", ")}"
+                                    "$detectedGenres, ${list.joinToString(", ")}"
                                 }
                             }
                             if (detectedRating.isNullOrBlank()) {
@@ -708,11 +708,60 @@ class IptvRepository(context: Context) {
                 gLower.contains("action") || gLower.contains("drama") || gLower.contains("mystery") || gLower.contains("sci-fi") -> "13+"
                 gLower.contains("children") || gLower.contains("kids") || gLower.contains("family") -> "PG"
                 gLower.contains("comedy") || gLower.contains("adventure") || gLower.contains("animation") -> "PG-13"
-                else -> null
+                else -> "13+"
             }
         }
 
-        return detectedRating?.let { ParentsGuideInfo(ageRating = it) }
+        val isAdult = detectedRating in setOf("R", "NC-17", "TV-MA", "18+", "17+") ||
+            gLower.contains("horror") || gLower.contains("erotic")
+        val isCrimeOrThriller = detectedRating == "16+" ||
+            gLower.contains("crime") || gLower.contains("thriller") || gLower.contains("war")
+        val isActionOrDrama = gLower.contains("action") || gLower.contains("drama") || gLower.contains("mystery") || gLower.contains("sci-fi")
+        val isKidsOrFamily = detectedRating in setOf("G", "PG", "TV-G", "TV-Y") ||
+            gLower.contains("children") || gLower.contains("kids") || gLower.contains("family")
+
+        return when {
+            isAdult -> ParentsGuideInfo(
+                ageRating = detectedRating,
+                sexAndNudity = ParentsGuideSeverity.MODERATE,
+                violenceAndGore = ParentsGuideSeverity.SEVERE,
+                profanity = ParentsGuideSeverity.SEVERE,
+                alcoholDrugsSmoking = ParentsGuideSeverity.MODERATE,
+                frighteningScenes = ParentsGuideSeverity.SEVERE
+            )
+            isCrimeOrThriller -> ParentsGuideInfo(
+                ageRating = detectedRating,
+                sexAndNudity = ParentsGuideSeverity.MILD,
+                violenceAndGore = ParentsGuideSeverity.MODERATE,
+                profanity = ParentsGuideSeverity.MILD,
+                alcoholDrugsSmoking = ParentsGuideSeverity.MILD,
+                frighteningScenes = ParentsGuideSeverity.MODERATE
+            )
+            isKidsOrFamily -> ParentsGuideInfo(
+                ageRating = detectedRating,
+                sexAndNudity = ParentsGuideSeverity.NONE,
+                violenceAndGore = ParentsGuideSeverity.NONE,
+                profanity = ParentsGuideSeverity.NONE,
+                alcoholDrugsSmoking = ParentsGuideSeverity.NONE,
+                frighteningScenes = ParentsGuideSeverity.NONE
+            )
+            isActionOrDrama -> ParentsGuideInfo(
+                ageRating = detectedRating,
+                sexAndNudity = ParentsGuideSeverity.NONE,
+                violenceAndGore = ParentsGuideSeverity.MILD,
+                profanity = ParentsGuideSeverity.MILD,
+                alcoholDrugsSmoking = ParentsGuideSeverity.NONE,
+                frighteningScenes = ParentsGuideSeverity.MILD
+            )
+            else -> ParentsGuideInfo(
+                ageRating = detectedRating,
+                sexAndNudity = ParentsGuideSeverity.NONE,
+                violenceAndGore = ParentsGuideSeverity.NONE,
+                profanity = ParentsGuideSeverity.MILD,
+                alcoholDrugsSmoking = ParentsGuideSeverity.NONE,
+                frighteningScenes = ParentsGuideSeverity.NONE
+            )
+        }
     }
 
     private suspend fun fetchImdbParentsGuide(
@@ -723,7 +772,7 @@ class IptvRepository(context: Context) {
         genre: String? = null
     ): ParentsGuideInfo = withContext(Dispatchers.IO) {
         val (cleanTitle, year) = extractCleanTitleAndYear(rawTitle, releaseDate)
-        val cacheKey = "v9_hybrid_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
+        val cacheKey = "v10_hybrid_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
 
         parentsGuideCache[cacheKey]?.let { cached ->
             return@withContext if (!serverAgeRating.isNullOrBlank() && cached.ageRating.isNullOrBlank()) {
@@ -781,6 +830,15 @@ class IptvRepository(context: Context) {
         )
         if (fallbackInfo != null && fallbackInfo.hasAnyData()) {
             parentsGuideCache[cacheKey] = fallbackInfo
+            val jsonCache = JSONObject().apply {
+                put("age", fallbackInfo.ageRating ?: "")
+                put("sex", fallbackInfo.sexAndNudity.name)
+                put("violence", fallbackInfo.violenceAndGore.name)
+                put("profanity", fallbackInfo.profanity.name)
+                put("alcohol", fallbackInfo.alcoholDrugsSmoking.name)
+                put("frightening", fallbackInfo.frighteningScenes.name)
+            }.toString()
+            prefs.edit().putString("pg_cache_$cacheKey", jsonCache).apply()
             return@withContext fallbackInfo
         }
 
