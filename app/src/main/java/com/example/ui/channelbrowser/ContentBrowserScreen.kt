@@ -118,6 +118,7 @@ import com.example.ui.theme.Slate900
 import com.example.ui.theme.Slate950
 import com.example.util.CategoryTranslator
 import com.example.util.LocalIsTelevision
+import java.util.Locale
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 
@@ -154,6 +155,66 @@ private fun getSectionThemeColors(screen: Screen): SectionThemeColors {
             glowBorder = Color(0x6600E5FF),
             ambientBgTop = Color(0x1F00E5FF)
         )
+    }
+}
+
+private fun detectPosterOriginBadge(item: IptvItem, isAr: Boolean): String? {
+    if (item.type == IptvType.LIVE_TV) return null
+    val combined = "${item.group} ${item.name}".lowercase(Locale.US)
+    return when {
+        combined.contains("korea") || combined.contains("korean") || combined.contains("k-drama") ||
+            combined.contains("kdrama") || combined.contains("كوري") ->
+            if (isAr) "🇰🇷 كوري" else "🇰🇷 KR"
+
+        combined.contains("india") || combined.contains("indian") || combined.contains("bollywood") ||
+            combined.contains("hindi") || combined.contains("tamil") || combined.contains("telugu") ||
+            combined.contains("هندي") ->
+            if (isAr) "🇮🇳 هندي" else "🇮🇳 IN"
+
+        combined.contains("spain") || combined.contains("spanish") || combined.contains("español") ||
+            combined.contains("latino") || combined.contains("إسباني") || combined.contains("اسباني") ->
+            if (isAr) "🇪🇸 إسباني" else "🇪🇸 ES"
+
+        combined.contains("japan") || combined.contains("japanese") || combined.contains("anime") ||
+            combined.contains("ياباني") || combined.contains("انمي") || combined.contains("أنمي") ->
+            if (isAr) "🇯🇵 ياباني" else "🇯🇵 JP"
+
+        combined.contains("united kingdom") || combined.contains("british") || combined.contains("england") ||
+            Regex("""\b(?:uk|gb|bbc|itv)\b""").containsMatchIn(combined) ||
+            combined.contains("بريطاني") ->
+            if (isAr) "🇬🇧 بريطاني" else "🇬🇧 UK"
+
+        combined.contains("turkey") || combined.contains("turkish") || combined.contains("تركي") ->
+            if (isAr) "🇹🇷 تركي" else "🇹🇷 TR"
+
+        combined.contains("arabic") || combined.contains("egypt") || combined.contains("saudi") ||
+            combined.contains("lebanon") || combined.contains("syria") || combined.contains("gulf") ||
+            combined.contains("عربي") || combined.contains("مصري") || combined.contains("خليجي") ||
+            combined.contains("سوري") ->
+            if (isAr) "عربي" else "AR"
+
+        combined.contains("france") || combined.contains("french") || combined.contains("فرنسي") ->
+            if (isAr) "🇫🇷 فرنسي" else "🇫🇷 FR"
+
+        combined.contains("germany") || combined.contains("german") || combined.contains("ألماني") ->
+            if (isAr) "🇩🇪 ألماني" else "🇩🇪 DE"
+
+        combined.contains("italy") || combined.contains("italian") || combined.contains("إيطالي") ->
+            if (isAr) "🇮🇹 إيطالي" else "🇮🇹 IT"
+
+        combined.contains("mexico") || combined.contains("mexican") || combined.contains("مكسيكي") ->
+            if (isAr) "🇲🇽 مكسيكي" else "🇲🇽 MX"
+
+        combined.contains("russia") || combined.contains("russian") || combined.contains("روسي") ->
+            if (isAr) "🇷🇺 روسي" else "🇷🇺 RU"
+
+        combined.contains("china") || combined.contains("chinese") || combined.contains("صيني") ->
+            if (isAr) "🇨🇳 صيني" else "🇨🇳 CN"
+
+        combined.contains("thailand") || combined.contains("thai") || combined.contains("تايلاندي") ->
+            if (isAr) "🇹🇭 تايلاندي" else "🇹🇭 TH"
+
+        else -> null
     }
 }
 
@@ -1559,6 +1620,10 @@ private fun ContentGridCard(
     var showContextDialog by remember { mutableStateOf(false) }
     var remoteLongPressHandled by remember { mutableStateOf(false) }
 
+    val originBadge = remember(item.group, item.name, item.type, isAr) {
+        detectPosterOriginBadge(item, isAr)
+    }
+
     val epgInfo = remember(item.epgChannelId, item.type) {
         if (item.type == IptvType.LIVE_TV && !item.epgChannelId.isNullOrBlank()) {
             EpgManager.getNowAndNext(item.epgChannelId)
@@ -1707,30 +1772,53 @@ private fun ContentGridCard(
                 )
             }
 
-            if (!item.rating.isNullOrBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(7.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xCC060A12))
-                        .border(1.dp, Color(0x33F59E0B), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Star,
-                        contentDescription = null,
-                        tint = Color(0xFFF59E0B),
-                        modifier = Modifier.size(11.dp)
-                    )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Text(
-                        text = item.rating,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = PureWhite
-                    )
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(7.dp)
+            ) {
+                if (!item.rating.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xCC060A12))
+                            .border(1.dp, Color(0x33F59E0B), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = null,
+                            tint = Color(0xFFF59E0B),
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Text(
+                            text = item.rating,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PureWhite
+                        )
+                    }
+                }
+
+                if (!originBadge.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xD91E1B4B))
+                            .border(1.dp, Color(0x888B5CF6), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = originBadge,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFDDD6FE),
+                            maxLines = 1
+                        )
+                    }
                 }
             }
 
