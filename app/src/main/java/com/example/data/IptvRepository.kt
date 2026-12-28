@@ -712,6 +712,8 @@ class IptvRepository(context: Context) {
             }
         }
 
+        val taggedEstimatedRating = "EST|$detectedRating"
+
         val isAdult = detectedRating in setOf("R", "NC-17", "TV-MA", "18+", "17+") ||
             gLower.contains("horror") || gLower.contains("erotic")
         val isCrimeOrThriller = detectedRating == "16+" ||
@@ -722,7 +724,7 @@ class IptvRepository(context: Context) {
 
         return when {
             isAdult -> ParentsGuideInfo(
-                ageRating = detectedRating,
+                ageRating = taggedEstimatedRating,
                 sexAndNudity = ParentsGuideSeverity.MODERATE,
                 violenceAndGore = ParentsGuideSeverity.SEVERE,
                 profanity = ParentsGuideSeverity.SEVERE,
@@ -730,7 +732,7 @@ class IptvRepository(context: Context) {
                 frighteningScenes = ParentsGuideSeverity.SEVERE
             )
             isCrimeOrThriller -> ParentsGuideInfo(
-                ageRating = detectedRating,
+                ageRating = taggedEstimatedRating,
                 sexAndNudity = ParentsGuideSeverity.MILD,
                 violenceAndGore = ParentsGuideSeverity.MODERATE,
                 profanity = ParentsGuideSeverity.MILD,
@@ -738,7 +740,7 @@ class IptvRepository(context: Context) {
                 frighteningScenes = ParentsGuideSeverity.MODERATE
             )
             isKidsOrFamily -> ParentsGuideInfo(
-                ageRating = detectedRating,
+                ageRating = taggedEstimatedRating,
                 sexAndNudity = ParentsGuideSeverity.NONE,
                 violenceAndGore = ParentsGuideSeverity.NONE,
                 profanity = ParentsGuideSeverity.NONE,
@@ -746,7 +748,7 @@ class IptvRepository(context: Context) {
                 frighteningScenes = ParentsGuideSeverity.NONE
             )
             isActionOrDrama -> ParentsGuideInfo(
-                ageRating = detectedRating,
+                ageRating = taggedEstimatedRating,
                 sexAndNudity = ParentsGuideSeverity.NONE,
                 violenceAndGore = ParentsGuideSeverity.MILD,
                 profanity = ParentsGuideSeverity.MILD,
@@ -754,7 +756,7 @@ class IptvRepository(context: Context) {
                 frighteningScenes = ParentsGuideSeverity.MILD
             )
             else -> ParentsGuideInfo(
-                ageRating = detectedRating,
+                ageRating = taggedEstimatedRating,
                 sexAndNudity = ParentsGuideSeverity.NONE,
                 violenceAndGore = ParentsGuideSeverity.NONE,
                 profanity = ParentsGuideSeverity.MILD,
@@ -772,7 +774,7 @@ class IptvRepository(context: Context) {
         genre: String? = null
     ): ParentsGuideInfo = withContext(Dispatchers.IO) {
         val (cleanTitle, year) = extractCleanTitleAndYear(rawTitle, releaseDate)
-        val cacheKey = "v10_hybrid_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
+        val cacheKey = "v11_hybrid_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
 
         parentsGuideCache[cacheKey]?.let { cached ->
             return@withContext if (!serverAgeRating.isNullOrBlank() && cached.ageRating.isNullOrBlank()) {
