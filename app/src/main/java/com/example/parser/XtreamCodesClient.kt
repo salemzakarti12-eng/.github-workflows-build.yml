@@ -533,7 +533,15 @@ class XtreamCodesClient(
             val cover = info?.optString("cover")
             val backdrop = info?.optJSONArray("backdrop_path")?.optString(0) ?: cover
             val plot = info?.optString("plot")
-            val genre = info?.optString("genre")
+            val rawGenre = info?.optString("genre").orEmpty()
+            val serverCountry = info?.optString("country", "")
+                ?.ifBlank { info.optString("language", "") }
+                .orEmpty()
+            val combinedGenre = if (serverCountry.isNotBlank()) {
+                "COUNTRY:$serverCountry|$rawGenre"
+            } else {
+                rawGenre
+            }
             val releaseDate = info?.optString("releaseDate")
             val rawRating = info?.optString("rating", "")
             val cleanRating = rawRating?.toDoubleOrNull()?.let {
@@ -583,7 +591,7 @@ class XtreamCodesClient(
                 coverUrl = cover?.takeIf { it.isNotBlank() },
                 backdropUrl = backdrop?.takeIf { it.isNotBlank() },
                 plot = plot?.takeIf { it.isNotBlank() },
-                genre = genre?.takeIf { it.isNotBlank() },
+                genre = combinedGenre.takeIf { it.isNotBlank() },
                 releaseDate = releaseDate?.takeIf { it.isNotBlank() },
                 rating = cleanRating?.takeIf { it.isNotBlank() },
                 seasons = seasonList
