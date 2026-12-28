@@ -98,6 +98,56 @@ import kotlinx.coroutines.delay
 
 private val GoldStarColor = Color(0xFFFBBF24)
 
+private fun extractOriginAndCleanGenre(rawGenre: String?): Pair<String?, String> {
+    if (rawGenre.isNullOrBlank()) return null to ""
+    return if (rawGenre.startsWith("ORIGIN:")) {
+        val code = rawGenre.removePrefix("ORIGIN:").substringBefore("|").trim()
+        val clean = rawGenre.substringAfter("|", "").trim()
+        code.takeIf { it.isNotBlank() } to clean
+    } else {
+        null to rawGenre
+    }
+}
+
+private fun formatOriginLabel(code: String, isAr: Boolean): String? {
+    return when (code.uppercase()) {
+        "KR" -> if (isAr) "🇰🇷 كوري" else "🇰🇷 Korean"
+        "IN" -> if (isAr) "🇮🇳 هندي" else "🇮🇳 Indian"
+        "ES" -> if (isAr) "🇪🇸 إسباني" else "🇪🇸 Spanish"
+        "JP" -> if (isAr) "🇯🇵 ياباني" else "🇯🇵 Japanese"
+        "GB" -> if (isAr) "🇬🇧 بريطاني" else "🇬🇧 British"
+        "TR" -> if (isAr) "🇹🇷 تركي" else "🇹🇷 Turkish"
+        "AR" -> if (isAr) "عربي" else "Arabic"
+        "FR" -> if (isAr) "🇫🇷 فرنسي" else "🇫🇷 French"
+        "DE" -> if (isAr) "🇩🇪 ألماني" else "🇩🇪 German"
+        "IT" -> if (isAr) "🇮🇹 إيطالي" else "🇮🇹 Italian"
+        "MX" -> if (isAr) "🇲🇽 مكسيكي" else "🇲🇽 Mexican"
+        "RU" -> if (isAr) "🇷🇺 روسي" else "🇷🇺 Russian"
+        "CN" -> if (isAr) "🇨🇳 صيني" else "🇨🇳 Chinese"
+        "TH" -> if (isAr) "🇹🇭 تايلاندي" else "🇹🇭 Thai"
+        "US" -> if (isAr) "🇺🇸 أمريكي" else "🇺🇸 American"
+        else -> null
+    }
+}
+
+@Composable
+private fun OriginCountryBadge(originCode: String, isAr: Boolean) {
+    val label = formatOriginLabel(originCode, isAr) ?: return
+    Surface(
+        color = Color(0x2E8B5CF6),
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.75f))
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFFDDD6FE),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
 @Composable
 fun SeriesDetailScreen(
     details: SeriesDetails?,
@@ -137,6 +187,9 @@ fun SeriesDetailScreen(
 
     val firstEpisode = currentSeason?.episodes?.firstOrNull()
     val watchFirstFocusRequester = remember { FocusRequester() }
+    val (originCode, cleanGenre) = remember(details.genre) {
+        extractOriginAndCleanGenre(details.genre)
+    }
 
     LaunchedEffect(details.seriesId) {
         try {
@@ -340,14 +393,18 @@ fun SeriesDetailScreen(
                                 }
                             }
 
-                            details.parentsGuide?.ageRating?.takeIf { it.isNotBlank() }?.let { cert ->
+                            details.parentsGuide?.ageRating?.removePrefix("EST|")?.takeIf { it.isNotBlank() }?.let { cert ->
                                 AgeRatingBadge(cert)
+                            }
+
+                            if (!originCode.isNullOrBlank()) {
+                                OriginCountryBadge(originCode = originCode, isAr = isAr)
                             }
                         }
 
-                        if (!details.genre.isNullOrBlank()) {
+                        if (cleanGenre.isNotBlank()) {
                             Text(
-                                text = details.genre,
+                                text = cleanGenre,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AccentCyan
@@ -601,7 +658,10 @@ fun MovieDetailScreen(
     val plot = details?.plot?.takeIf { it.isNotBlank() }
     val cast = details?.cast?.takeIf { it.isNotBlank() }
     val director = details?.director?.takeIf { it.isNotBlank() }
-    val genre = details?.genre?.takeIf { it.isNotBlank() } ?: movie.group
+    val rawGenre = details?.genre?.takeIf { it.isNotBlank() } ?: movie.group
+    val (originCode, genre) = remember(rawGenre) {
+        extractOriginAndCleanGenre(rawGenre)
+    }
     val rating = details?.rating?.takeIf { it.isNotBlank() } ?: movie.rating
     val releaseDate = details?.releaseDate?.takeIf { it.isNotBlank() }
     val duration = details?.duration?.takeIf { it.isNotBlank() }
@@ -812,8 +872,12 @@ fun MovieDetailScreen(
                                 }
                             }
 
-                            parentsGuide?.ageRating?.takeIf { it.isNotBlank() }?.let { cert ->
+                            parentsGuide?.ageRating?.removePrefix("EST|")?.takeIf { it.isNotBlank() }?.let { cert ->
                                 AgeRatingBadge(cert)
+                            }
+
+                            if (!originCode.isNullOrBlank()) {
+                                OriginCountryBadge(originCode = originCode, isAr = isAr)
                             }
                         }
 
@@ -946,8 +1010,8 @@ fun MovieDetailScreen(
 
 @Composable
 private fun AgeRatingBadge(cert: String) {
-    val upper = cert.uppercase()
-    val isMature = upper in setOf("R", "NC-17", "TV-MA", "18+", "18", "17+", "16+")
+    val cleanCert = cert.removePrefix("EST|").uppercase()
+    val isMature = cleanCert in setOf("R", "NC-17", "TV-MA", "18+", "18", "17+", "16+")
     val badgeColor = if (isMature) Color(0xFFEF4444) else AccentCyan
 
     Surface(
@@ -956,7 +1020,7 @@ private fun AgeRatingBadge(cert: String) {
         border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.7f))
     ) {
         Text(
-            text = upper,
+            text = cleanCert,
             fontSize = 12.sp,
             fontWeight = FontWeight.Black,
             color = if (isMature) Color(0xFFFCA5A5) else AccentCyan,
@@ -973,6 +1037,9 @@ private fun ParentsGuideCard(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val isFocused by interaction.collectIsFocusedAsState()
+
+    val isEstimated = guide.ageRating?.startsWith("EST|") == true
+    val cleanAgeRating = guide.ageRating?.removePrefix("EST|")?.takeIf { it.isNotBlank() }
 
     val familySuitability = remember(guide, isAr) {
         val maxSeverity = listOf(
@@ -1030,6 +1097,12 @@ private fun ParentsGuideCard(
         ).filter { it.second != ParentsGuideSeverity.UNKNOWN }
     }
 
+    val cardHeaderTitle = when {
+        categories.isEmpty() -> if (isAr) "الرقابة الأبوية • Parents Guide" else "Parents Guide"
+        isEstimated -> if (isAr) "الرقابة الأبوية • تقدير حسب التصنيف" else "Parents Guide • Genre Estimate"
+        else -> if (isAr) "الرقابة الأبوية • مراجعة موثقة" else "Parents Guide • Verified Review"
+    }
+
     Surface(
         color = if (isFocused) Slate850 else Slate900.copy(alpha = 0.88f),
         shape = RoundedCornerShape(16.dp),
@@ -1061,16 +1134,16 @@ private fun ParentsGuideCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = if (isAr) "الرقابة الأبوية • Parents Guide" else "Parents Guide",
+                        text = cardHeaderTitle,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = AccentCyan
                     )
                 }
 
-                if (familySuitability.isNotBlank() || !guide.ageRating.isNullOrBlank()) {
+                if (familySuitability.isNotBlank() || !cleanAgeRating.isNullOrBlank()) {
                     val headerTag = listOfNotNull(
-                        guide.ageRating?.takeIf { it.isNotBlank() }?.let { if (isAr) "التصنيف: $it" else "Rated $it" },
+                        cleanAgeRating?.let { if (isAr) "التصنيف: $it" else "Rated $it" },
                         familySuitability.takeIf { it.isNotBlank() }
                     ).joinToString(" • ")
 
