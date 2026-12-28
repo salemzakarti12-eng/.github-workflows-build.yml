@@ -463,7 +463,7 @@ class IptvRepository(context: Context) {
 
     // ==================== END CLOUD SYNC ENGINE ====================
 
-    // ==================== ORIGIN COUNTRY & MULTI-SOURCE PARENTS GUIDE ENGINE ====================
+    // ==================== UNIVERSAL ORIGIN & GLOBAL PARENTS GUIDE ENGINE ====================
 
     private fun resolveOriginTag(vararg hints: String?): String? {
         val combined = hints.filterNotNull().joinToString(" ").lowercase(Locale.US)
@@ -489,18 +489,34 @@ class IptvRepository(context: Context) {
 
             combined.contains("turkey") || combined.contains("turkish") || combined.contains("تركي") -> "TR"
 
+            combined.contains("ethiopia") || combined.contains("ethiopian") || combined.contains("amharic") ||
+                combined.contains("إثيوبي") || combined.contains("اثيوبي") || combined.contains("حبشي") -> "ET"
+
             combined.contains("arabic") || combined.contains("egypt") || combined.contains("saudi") ||
                 combined.contains("lebanon") || combined.contains("syria") || combined.contains("gulf") ||
+                combined.contains("morocco") || combined.contains("tunisia") || combined.contains("algeria") ||
+                combined.contains("kuwait") || combined.contains("jordan") || combined.contains("iraq") ||
                 combined.contains("عربي") || combined.contains("مصري") || combined.contains("خليجي") ||
-                combined.contains("سوري") -> "AR"
+                combined.contains("سوري") || combined.contains("سعودي") || combined.contains("مغربي") -> "AR"
+
+            combined.contains("china") || combined.contains("chinese") || combined.contains("mandarin") ||
+                combined.contains("cantonese") || combined.contains("hong kong") || combined.contains("taiwan") ||
+                combined.contains("صيني") -> "CN"
 
             combined.contains("france") || combined.contains("french") || combined.contains("فرنسي") -> "FR"
             combined.contains("germany") || combined.contains("german") || combined.contains("ألماني") -> "DE"
             combined.contains("italy") || combined.contains("italian") || combined.contains("إيطالي") -> "IT"
             combined.contains("mexico") || combined.contains("mexican") || combined.contains("مكسيكي") -> "MX"
             combined.contains("russia") || combined.contains("russian") || combined.contains("روسي") -> "RU"
-            combined.contains("china") || combined.contains("chinese") || combined.contains("صيني") -> "CN"
             combined.contains("thailand") || combined.contains("thai") || combined.contains("تايلاندي") -> "TH"
+            combined.contains("pakistan") || combined.contains("pakistani") || combined.contains("urdu") ||
+                combined.contains("باكستاني") -> "PK"
+            combined.contains("iran") || combined.contains("iranian") || combined.contains("persian") ||
+                combined.contains("إيراني") || combined.contains("ايراني") -> "IR"
+            combined.contains("brazil") || combined.contains("brazilian") || combined.contains("portuguese") ||
+                combined.contains("برازيلي") -> "BR"
+            combined.contains("canada") || combined.contains("canadian") || combined.contains("كندي") -> "CA"
+            combined.contains("australia") || combined.contains("australian") || combined.contains("أسترالي") -> "AU"
 
             combined.contains("united states") || combined.contains("american") ||
                 Regex("""\b(?:us|usa)\b""").containsMatchIn(combined) ||
@@ -705,15 +721,95 @@ class IptvRepository(context: Context) {
         return null
     }
 
-    private fun fetchFallbackFromTvMazeAndGenres(
+    /**
+     * Global lookup via Apple iTunes Search API + Wikidata for Arabic, Chinese, Korean, Indian, Ethiopian, European works
+     */
+    private fun fetchGlobalRatingFromAppleAndWikidata(
+        cleanTitle: String,
+        isSeries: Boolean
+    ): Pair<String?, String?> {
+        var foundRating: String? = null
+        var foundOrigin: String? = null
+
+        try {
+            val encoded = URLEncoder.encode(cleanTitle, "UTF-8")
+            val mediaType = if (isSeries) "tvShow" else "movie"
+            val url = "https://itunes.apple.com/search?term=$encoded&media=$mediaType&limit=3"
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .build()
+
+            metadataHttpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isNotBlank()) {
+                        val root = JSONObject(body)
+                        val results = root.optJSONArray("results")
+                        if (results != null && results.length() > 0) {
+                            val first = results.optJSONObject(0)
+                            val advisory = first?.optString("contentAdvisoryRating", "")?.takeIf { it.isNotBlank() }
+                            val country = first?.optString("country", "")?.takeIf { it.isNotBlank() }
+                            if (advisory != null) {
+                                foundRating = advisory
+                            }
+                            if (country != null) {
+                                foundOrigin = country
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        if (foundOrigin.isNullOrBlank()) {
+            try {
+                val encoded = URLEncoder.encode(cleanTitle, "UTF-8")
+                val wikiUrl = "https://www.wikidata.org/w/api.php?action=wbsearchentities&search=$encoded&language=en&format=json&limit=3"
+                val req = Request.Builder()
+                    .url(wikiUrl)
+                    .header("User-Agent", "HypnoStreamIPTV/1.0")
+                    .build()
+
+                metadataHttpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        val arr = JSONObject(body).optJSONArray("search")
+                        if (arr != null && arr.length() > 0) {
+                            for (i in 0 until arr.length()) {
+                                val desc = arr.optJSONObject(i)?.optString("description", "").orEmpty()
+                                if (desc.contains("film", true) || desc.contains("series", true) ||
+                                    desc.contains("drama", true) || desc.contains("television", true)
+                                ) {
+                                    foundOrigin = desc
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        return foundRating to foundOrigin
+    }
+
+    /**
+     * Global Content Analyzer: combines TVMaze, Apple/Wikidata, Genre, and Plot keywords (Arabic + English)
+     * so works from any country (Arabic, Chinese, Korean, Ethiopian, Indian, European) get an accurate rating.
+     */
+    private fun analyzeGlobalContentAndStory(
         cleanTitle: String,
         isSeries: Boolean,
         genre: String?,
+        plot: String?,
         fallbackCert: String?
     ): Pair<ParentsGuideInfo?, String?> {
-        var detectedRating = fallbackCert?.takeIf { it.isNotBlank() }
+        val (globalApiRating, globalOriginHint) = fetchGlobalRatingFromAppleAndWikidata(cleanTitle, isSeries)
+
+        var detectedRating = fallbackCert?.takeIf { it.isNotBlank() } ?: globalApiRating
         var detectedGenres = genre.orEmpty()
-        var tvMazeOriginRaw: String? = null
+        var tvMazeOriginRaw: String? = globalOriginHint
 
         if (isSeries) {
             try {
@@ -738,9 +834,12 @@ class IptvRepository(context: Context) {
                                 ?.optJSONObject("country")
                                 ?.optString("name", "")
                                 .orEmpty()
-                            tvMazeOriginRaw = listOf(netCountry, webCountry, lang)
+                            val combinedTvMazeOrigin = listOf(netCountry, webCountry, lang, globalOriginHint.orEmpty())
                                 .filter { it.isNotBlank() }
                                 .joinToString(" ")
+                            if (combinedTvMazeOrigin.isNotBlank()) {
+                                tvMazeOriginRaw = combinedTvMazeOrigin
+                            }
 
                             val genresArr = obj.optJSONArray("genres")
                             if (genresArr != null && genresArr.length() > 0) {
@@ -767,72 +866,95 @@ class IptvRepository(context: Context) {
         }
 
         val gLower = detectedGenres.lowercase(Locale.US)
+        val pLower = plot.orEmpty().lowercase(Locale.US)
+        val fullContext = "$gLower $pLower"
         val cUpper = detectedRating?.uppercase(Locale.US).orEmpty()
+
+        // Analyze actual story & genre keywords (supports English & Arabic plots)
+        val hasHeavyViolence = listOf(
+            "murder", "kill", "assassin", "cartel", "mafia", "gang", "blood", "gore", "torture", "war", "massacre", "serial killer",
+            "قتل", "جريمة", "عصابة", "مافيا", "دم", "دماء", "تعذيب", "حرب", "انتقام", "سفاح", "إرهاب", "مخدرات"
+        ).any { fullContext.contains(it) }
+
+        val hasHorrorOrScary = listOf(
+            "horror", "slasher", "ghost", "demon", "haunted", "zombie", "curse", "supernatural", "thriller",
+            "رعب", "شبح", "أشباح", "جن", "لعنة", "مسكون", "مخيف", "غموض", "إثارة"
+        ).any { fullContext.contains(it) }
+
+        val hasAdultRomance = listOf(
+            "erotic", "affair", "seduction", "passion", "betrayal", "lust", "escort",
+            "خيانة", "إغراء", "علاقة محرمة", "جريء", "للكبار"
+        ).any { fullContext.contains(it) }
+
+        val hasSubstances = listOf(
+            "drug", "cocaine", "heroin", "cartel", "smuggling", "alcohol", "addict", "mafia",
+            "مخدرات", "تهريب", "كحول", "إدمان", "عصابات"
+        ).any { fullContext.contains(it) }
+
+        val isFamilyOrKids = listOf(
+            "children", "kids", "family", "cartoon", "fairy tale", "disney", "pixar",
+            "أطفال", "عائلي", "كرتون", "مغامرات أطفال"
+        ).any { gLower.contains(it) } || cUpper in setOf("G", "PG", "TV-G", "TV-Y", "TV-Y7")
 
         if (detectedRating.isNullOrBlank()) {
             detectedRating = when {
-                cUpper.isNotBlank() -> cUpper
-                gLower.contains("horror") || gLower.contains("slasher") || gLower.contains("erotic") -> "18+"
-                gLower.contains("crime") || gLower.contains("thriller") || gLower.contains("war") -> "16+"
-                gLower.contains("action") || gLower.contains("drama") || gLower.contains("mystery") || gLower.contains("sci-fi") -> "13+"
-                gLower.contains("children") || gLower.contains("kids") || gLower.contains("family") -> "PG"
+                hasAdultRomance || gLower.contains("horror") || gLower.contains("slasher") -> "18+"
+                hasHeavyViolence || gLower.contains("crime") || gLower.contains("thriller") -> "16+"
+                isFamilyOrKids -> "PG"
+                gLower.contains("drama") || gLower.contains("action") || gLower.contains("mystery") || gLower.contains("sci-fi") -> "13+"
                 gLower.contains("comedy") || gLower.contains("adventure") || gLower.contains("animation") -> "PG-13"
                 else -> "13+"
             }
         }
 
-        val taggedEstimatedRating = "EST|$detectedRating"
-
-        val isAdult = detectedRating in setOf("R", "NC-17", "TV-MA", "18+", "17+") ||
-            gLower.contains("horror") || gLower.contains("erotic")
-        val isCrimeOrThriller = detectedRating == "16+" ||
-            gLower.contains("crime") || gLower.contains("thriller") || gLower.contains("war")
-        val isActionOrDrama = gLower.contains("action") || gLower.contains("drama") || gLower.contains("mystery") || gLower.contains("sci-fi")
-        val isKidsOrFamily = detectedRating in setOf("G", "PG", "TV-G", "TV-Y") ||
-            gLower.contains("children") || gLower.contains("kids") || gLower.contains("family")
-
-        val pgInfo = when {
-            isAdult -> ParentsGuideInfo(
-                ageRating = taggedEstimatedRating,
-                sexAndNudity = ParentsGuideSeverity.MODERATE,
-                violenceAndGore = ParentsGuideSeverity.SEVERE,
-                profanity = ParentsGuideSeverity.SEVERE,
-                alcoholDrugsSmoking = ParentsGuideSeverity.MODERATE,
-                frighteningScenes = ParentsGuideSeverity.SEVERE
-            )
-            isCrimeOrThriller -> ParentsGuideInfo(
-                ageRating = taggedEstimatedRating,
-                sexAndNudity = ParentsGuideSeverity.MILD,
-                violenceAndGore = ParentsGuideSeverity.MODERATE,
-                profanity = ParentsGuideSeverity.MILD,
-                alcoholDrugsSmoking = ParentsGuideSeverity.MILD,
-                frighteningScenes = ParentsGuideSeverity.MODERATE
-            )
-            isKidsOrFamily -> ParentsGuideInfo(
-                ageRating = taggedEstimatedRating,
-                sexAndNudity = ParentsGuideSeverity.NONE,
-                violenceAndGore = ParentsGuideSeverity.NONE,
-                profanity = ParentsGuideSeverity.NONE,
-                alcoholDrugsSmoking = ParentsGuideSeverity.NONE,
-                frighteningScenes = ParentsGuideSeverity.NONE
-            )
-            isActionOrDrama -> ParentsGuideInfo(
-                ageRating = taggedEstimatedRating,
-                sexAndNudity = ParentsGuideSeverity.NONE,
-                violenceAndGore = ParentsGuideSeverity.MILD,
-                profanity = ParentsGuideSeverity.MILD,
-                alcoholDrugsSmoking = ParentsGuideSeverity.NONE,
-                frighteningScenes = ParentsGuideSeverity.MILD
-            )
-            else -> ParentsGuideInfo(
-                ageRating = taggedEstimatedRating,
-                sexAndNudity = ParentsGuideSeverity.NONE,
-                violenceAndGore = ParentsGuideSeverity.NONE,
-                profanity = ParentsGuideSeverity.MILD,
-                alcoholDrugsSmoking = ParentsGuideSeverity.NONE,
-                frighteningScenes = ParentsGuideSeverity.NONE
-            )
+        // If official rating came from Apple Global API, don't mark it as pure guess
+        val finalAgeBadge = if (!globalApiRating.isNullOrBlank()) {
+            detectedRating
+        } else {
+            "EST|$detectedRating"
         }
+
+        val sexSeverity = when {
+            hasAdultRomance || cUpper in setOf("R", "NC-17", "TV-MA", "18+") -> ParentsGuideSeverity.MODERATE
+            gLower.contains("romance") || gLower.contains("drama") && !isFamilyOrKids -> ParentsGuideSeverity.MILD
+            else -> ParentsGuideSeverity.NONE
+        }
+
+        val violenceSeverity = when {
+            gLower.contains("slasher") || gLower.contains("war") || pLower.contains("gore") || pLower.contains("massacre") -> ParentsGuideSeverity.SEVERE
+            hasHeavyViolence || gLower.contains("crime") || gLower.contains("action") -> ParentsGuideSeverity.MODERATE
+            isFamilyOrKids -> ParentsGuideSeverity.NONE
+            else -> ParentsGuideSeverity.MILD
+        }
+
+        val profanitySeverity = when {
+            cUpper in setOf("R", "NC-17", "TV-MA", "18+") -> ParentsGuideSeverity.MODERATE
+            isFamilyOrKids -> ParentsGuideSeverity.NONE
+            else -> ParentsGuideSeverity.MILD
+        }
+
+        val alcoholSeverity = when {
+            hasSubstances -> ParentsGuideSeverity.MODERATE
+            isFamilyOrKids -> ParentsGuideSeverity.NONE
+            gLower.contains("crime") || gLower.contains("drama") -> ParentsGuideSeverity.MILD
+            else -> ParentsGuideSeverity.NONE
+        }
+
+        val scarySeverity = when {
+            gLower.contains("horror") || gLower.contains("slasher") -> ParentsGuideSeverity.SEVERE
+            hasHorrorOrScary || hasHeavyViolence -> ParentsGuideSeverity.MODERATE
+            isFamilyOrKids -> ParentsGuideSeverity.NONE
+            else -> ParentsGuideSeverity.MILD
+        }
+
+        val pgInfo = ParentsGuideInfo(
+            ageRating = finalAgeBadge,
+            sexAndNudity = sexSeverity,
+            violenceAndGore = violenceSeverity,
+            profanity = profanitySeverity,
+            alcoholDrugsSmoking = alcoholSeverity,
+            frighteningScenes = scarySeverity
+        )
 
         return pgInfo to tvMazeOriginRaw
     }
@@ -844,10 +966,11 @@ class IptvRepository(context: Context) {
         isSeries: Boolean = false,
         genre: String? = null,
         groupName: String? = null,
-        serverCountry: String? = null
+        serverCountry: String? = null,
+        plot: String? = null
     ): Pair<ParentsGuideInfo, String?> = withContext(Dispatchers.IO) {
         val (cleanTitle, year) = extractCleanTitleAndYear(rawTitle, releaseDate)
-        val cacheKey = "v12_hybrid_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
+        val cacheKey = "v13_global_${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}|$isSeries"
 
         var detectedOrigin = originCache[cacheKey]
             ?: resolveOriginTag(serverCountry, groupName, rawTitle)
@@ -892,7 +1015,7 @@ class IptvRepository(context: Context) {
 
         if (csmResult != null && csmResult.hasAnyData()) {
             if (detectedOrigin == null) {
-                val (_, tvMazeRaw) = fetchFallbackFromTvMazeAndGenres(cleanTitle, isSeries, genre, serverAgeRating)
+                val (_, tvMazeRaw) = analyzeGlobalContentAndStory(cleanTitle, isSeries, genre, plot, serverAgeRating)
                 detectedOrigin = resolveOriginTag(tvMazeRaw, groupName, rawTitle)
             }
             parentsGuideCache[cacheKey] = csmResult
@@ -910,29 +1033,30 @@ class IptvRepository(context: Context) {
             return@withContext csmResult to detectedOrigin
         }
 
-        val (fallbackInfo, tvMazeOriginRaw) = fetchFallbackFromTvMazeAndGenres(
+        val (globalInfo, globalOriginRaw) = analyzeGlobalContentAndStory(
             cleanTitle = cleanTitle,
             isSeries = isSeries,
             genre = genre,
+            plot = plot,
             fallbackCert = serverAgeRating
         )
         if (detectedOrigin == null) {
-            detectedOrigin = resolveOriginTag(tvMazeOriginRaw, groupName, rawTitle)
+            detectedOrigin = resolveOriginTag(globalOriginRaw, groupName, rawTitle)
         }
-        if (fallbackInfo != null && fallbackInfo.hasAnyData()) {
-            parentsGuideCache[cacheKey] = fallbackInfo
+        if (globalInfo != null && globalInfo.hasAnyData()) {
+            parentsGuideCache[cacheKey] = globalInfo
             if (!detectedOrigin.isNullOrBlank()) originCache[cacheKey] = detectedOrigin
             val jsonCache = JSONObject().apply {
-                put("age", fallbackInfo.ageRating ?: "")
-                put("sex", fallbackInfo.sexAndNudity.name)
-                put("violence", fallbackInfo.violenceAndGore.name)
-                put("profanity", fallbackInfo.profanity.name)
-                put("alcohol", fallbackInfo.alcoholDrugsSmoking.name)
-                put("frightening", fallbackInfo.frighteningScenes.name)
+                put("age", globalInfo.ageRating ?: "")
+                put("sex", globalInfo.sexAndNudity.name)
+                put("violence", globalInfo.violenceAndGore.name)
+                put("profanity", globalInfo.profanity.name)
+                put("alcohol", globalInfo.alcoholDrugsSmoking.name)
+                put("frightening", globalInfo.frighteningScenes.name)
                 put("origin", detectedOrigin ?: "")
             }.toString()
             prefs.edit().putString("pg_cache_$cacheKey", jsonCache).apply()
-            return@withContext fallbackInfo to detectedOrigin
+            return@withContext globalInfo to detectedOrigin
         }
 
         ParentsGuideInfo(ageRating = serverAgeRating?.takeIf { it.isNotBlank() }) to detectedOrigin
@@ -1864,7 +1988,8 @@ class IptvRepository(context: Context) {
                     isSeries = true,
                     genre = cleanGenreStr.ifBlank { seriesItem.group },
                     groupName = seriesItem.group,
-                    serverCountry = extractedCountry
+                    serverCountry = extractedCountry,
+                    plot = details.plot
                 )
                 return@withContext Result.success(
                     details.copy(
@@ -2027,7 +2152,8 @@ class IptvRepository(context: Context) {
             isSeries = false,
             genre = resolvedGenre,
             groupName = movieItem.group,
-            serverCountry = serverCountry
+            serverCountry = serverCountry,
+            plot = resolvedPlot
         )
 
         MovieDetailsInfo(
