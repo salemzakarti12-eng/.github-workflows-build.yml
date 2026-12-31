@@ -91,6 +91,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -127,11 +128,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -1493,200 +1496,203 @@ fun VideoPlayerScreen(
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color(0xD9000000))
+                // Force Left-to-Right (LTR) layout direction for timeline seekbar and transport controls in all languages
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color(0xD9000000))
+                                )
                             )
-                        )
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    Surface(
-                        color = playerColors.glassSurface,
-                        shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(
-                            width = 1.dp,
-                            brush = Brush.horizontalGradient(
-                                listOf(playerColors.glowBorder, Color(0x26FFFFFF), playerColors.glowBorder)
-                            )
-                        ),
-                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        Surface(
+                            color = playerColors.glassSurface,
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                brush = Brush.horizontalGradient(
+                                    listOf(playerColors.glowBorder, Color(0x26FFFFFF), playerColors.glowBorder)
+                                )
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            if (!isLive && effectiveDurationMs > 0L) {
-                                val sliderInteraction = remember { MutableInteractionSource() }
-                                val isSliderFocused by sliderInteraction.collectIsFocusedAsState()
-                                val remainingMs = (effectiveDurationMs - displayPosMs).coerceAtLeast(0L)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                if (!isLive && effectiveDurationMs > 0L) {
+                                    val sliderInteraction = remember { MutableInteractionSource() }
+                                    val isSliderFocused by sliderInteraction.collectIsFocusedAsState()
+                                    val remainingMs = (effectiveDurationMs - displayPosMs).coerceAtLeast(0L)
 
-                                AnimatedVisibility(
-                                    visible = isTouchScrubbing || isRemoteScrubbing || isSliderFocused,
-                                    enter = fadeIn(tween(120)),
-                                    exit = fadeOut(tween(180))
-                                ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.Center,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(bottom = 4.dp)
+                                    AnimatedVisibility(
+                                        visible = isTouchScrubbing || isRemoteScrubbing || isSliderFocused,
+                                        enter = fadeIn(tween(120)),
+                                        exit = fadeOut(tween(180))
                                     ) {
-                                        Surface(
-                                            color = playerColors.accent,
-                                            shape = RoundedCornerShape(8.dp)
+                                        Row(
+                                            horizontalArrangement = Arrangement.Center,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 4.dp)
                                         ) {
-                                            Text(
-                                                text = if (isAr) {
-                                                    "الانتقال إلى: ${formatPlayerTime(displayPosMs)} (متبقي -${formatPlayerTime(remainingMs)})"
-                                                } else {
-                                                    "Seek: ${formatPlayerTime(displayPosMs)} (-${formatPlayerTime(remainingMs)} left)"
-                                                },
-                                                color = Slate950,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Black,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                                            )
+                                            Surface(
+                                                color = playerColors.accent,
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (isAr) {
+                                                        "الانتقال إلى: ${formatPlayerTime(displayPosMs)} (متبقي -${formatPlayerTime(remainingMs)})"
+                                                    } else {
+                                                        "Seek: ${formatPlayerTime(displayPosMs)} (-${formatPlayerTime(remainingMs)} left)"
+                                                    },
+                                                    color = Slate950,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                                )
+                                            }
                                         }
+                                    }
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = formatPlayerTime(displayPosMs),
+                                            color = if (isTouchScrubbing || isRemoteScrubbing) playerColors.accent else PureWhite,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Slider(
+                                            value = displayPosMs.toFloat().coerceIn(0f, effectiveDurationMs.toFloat().coerceAtLeast(1f)),
+                                            onValueChange = { newFloat ->
+                                                isTouchScrubbing = true
+                                                touchScrubPosMs = newFloat.toLong()
+                                                playerManager.showControlsTemporarily()
+                                            },
+                                            onValueChangeFinished = {
+                                                if (isTouchScrubbing) {
+                                                    performSeekTo(touchScrubPosMs)
+                                                    isTouchScrubbing = false
+                                                    playerManager.showControlsTemporarily()
+                                                }
+                                            },
+                                            valueRange = 0f..effectiveDurationMs.toFloat().coerceAtLeast(1f),
+                                            interactionSource = sliderInteraction,
+                                            colors = SliderDefaults.colors(
+                                                thumbColor = if (isSliderFocused || isTouchScrubbing) PureWhite else playerColors.accent,
+                                                activeTrackColor = playerColors.accent,
+                                                inactiveTrackColor = Color(0x55334155)
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(horizontal = 10.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (isSliderFocused) playerColors.accentSoft else Color.Transparent)
+                                                .border(
+                                                    width = if (isSliderFocused) 2.5.dp else 0.dp,
+                                                    color = if (isSliderFocused) PureWhite else Color.Transparent,
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .padding(horizontal = 4.dp)
+                                                .focusable(interactionSource = sliderInteraction)
+                                                .onPreviewKeyEvent { event ->
+                                                    if (event.type == KeyEventType.KeyDown) {
+                                                        val stepMs = if (event.nativeKeyEvent.repeatCount > 2) 30_000L else 15_000L
+                                                        when (event.key) {
+                                                            Key.DirectionLeft -> {
+                                                                isRemoteScrubbing = true
+                                                                remoteScrubTriggerKey++
+                                                                performSeekRelative(-stepMs)
+                                                                true
+                                                            }
+                                                            Key.DirectionRight -> {
+                                                                isRemoteScrubbing = true
+                                                                remoteScrubTriggerKey++
+                                                                performSeekRelative(stepMs)
+                                                                true
+                                                            }
+                                                            else -> false
+                                                        }
+                                                    } else false
+                                                }
+                                        )
+                                        Text(
+                                            text = "-${formatPlayerTime(remainingMs)} / ${formatPlayerTime(effectiveDurationMs)}",
+                                            color = Slate300,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
                                     }
                                 }
 
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = formatPlayerTime(displayPosMs),
-                                        color = if (isTouchScrubbing || isRemoteScrubbing) playerColors.accent else PureWhite,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Slider(
-                                        value = displayPosMs.toFloat().coerceIn(0f, effectiveDurationMs.toFloat().coerceAtLeast(1f)),
-                                        onValueChange = { newFloat ->
-                                            isTouchScrubbing = true
-                                            touchScrubPosMs = newFloat.toLong()
-                                            playerManager.showControlsTemporarily()
-                                        },
-                                        onValueChangeFinished = {
-                                            if (isTouchScrubbing) {
-                                                performSeekTo(touchScrubPosMs)
-                                                isTouchScrubbing = false
-                                                playerManager.showControlsTemporarily()
+                                    PlayerCircleButton(
+                                        icon = if (isLive) Icons.Default.SkipPrevious else Icons.Default.Replay10,
+                                        contentDescription = "Previous / Rewind 10s",
+                                        playerColors = playerColors,
+                                        onClick = {
+                                            if (isLive) {
+                                                gestureFeedback = PlayerGestureFeedback.PREV_CHANNEL
+                                                feedbackTriggerKey++
+                                                onPlayPrevious()
+                                            } else {
+                                                accumulatedSkipSeconds = if (gestureFeedback == PlayerGestureFeedback.REWIND_VOD) accumulatedSkipSeconds + 10 else 10
+                                                gestureFeedback = PlayerGestureFeedback.REWIND_VOD
+                                                feedbackTriggerKey++
+                                                performSeekRelative(-10_000L)
                                             }
-                                        },
-                                        valueRange = 0f..effectiveDurationMs.toFloat().coerceAtLeast(1f),
-                                        interactionSource = sliderInteraction,
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = if (isSliderFocused || isTouchScrubbing) PureWhite else playerColors.accent,
-                                            activeTrackColor = playerColors.accent,
-                                            inactiveTrackColor = Color(0x55334155)
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(horizontal = 10.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (isSliderFocused) playerColors.accentSoft else Color.Transparent)
-                                            .border(
-                                                width = if (isSliderFocused) 2.5.dp else 0.dp,
-                                                color = if (isSliderFocused) PureWhite else Color.Transparent,
-                                                shape = RoundedCornerShape(10.dp)
-                                            )
-                                            .padding(horizontal = 4.dp)
-                                            .focusable(interactionSource = sliderInteraction)
-                                            .onPreviewKeyEvent { event ->
-                                                if (event.type == KeyEventType.KeyDown) {
-                                                    val stepMs = if (event.nativeKeyEvent.repeatCount > 2) 30_000L else 15_000L
-                                                    when (event.key) {
-                                                        Key.DirectionLeft -> {
-                                                            isRemoteScrubbing = true
-                                                            remoteScrubTriggerKey++
-                                                            performSeekRelative(-stepMs)
-                                                            true
-                                                        }
-                                                        Key.DirectionRight -> {
-                                                            isRemoteScrubbing = true
-                                                            remoteScrubTriggerKey++
-                                                            performSeekRelative(stepMs)
-                                                            true
-                                                        }
-                                                        else -> false
-                                                    }
-                                                } else false
-                                            }
+                                        }
                                     )
-                                    Text(
-                                        text = "-${formatPlayerTime(remainingMs)} / ${formatPlayerTime(effectiveDurationMs)}",
-                                        color = Slate300,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium
+
+                                    Spacer(modifier = Modifier.width(22.dp))
+
+                                    PlayerCircleButton(
+                                        icon = if (effectiveIsPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = strings.play,
+                                        isPrimary = true,
+                                        playerColors = playerColors,
+                                        focusRequester = playPauseFocus,
+                                        onClick = {
+                                            if (useVlcEngine) {
+                                                vlcIsPlaying = !vlcIsPlaying
+                                            } else {
+                                                playerManager.togglePlayPause()
+                                            }
+                                        }
+                                    )
+
+                                    Spacer(modifier = Modifier.width(22.dp))
+
+                                    PlayerCircleButton(
+                                        icon = if (isLive) Icons.Default.SkipNext else Icons.Default.Forward10,
+                                        contentDescription = "Next / Forward 10s",
+                                        playerColors = playerColors,
+                                        onClick = {
+                                            if (isLive) {
+                                                gestureFeedback = PlayerGestureFeedback.NEXT_CHANNEL
+                                                feedbackTriggerKey++
+                                                onPlayNext()
+                                            } else {
+                                                accumulatedSkipSeconds = if (gestureFeedback == PlayerGestureFeedback.FORWARD_VOD) accumulatedSkipSeconds + 10 else 10
+                                                gestureFeedback = PlayerGestureFeedback.FORWARD_VOD
+                                                feedbackTriggerKey++
+                                                performSeekRelative(10_000L)
+                                            }
+                                        }
                                     )
                                 }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                PlayerCircleButton(
-                                    icon = if (isLive) Icons.Default.SkipPrevious else Icons.Default.Replay10,
-                                    contentDescription = "Previous / Rewind 10s",
-                                    playerColors = playerColors,
-                                    onClick = {
-                                        if (isLive) {
-                                            gestureFeedback = PlayerGestureFeedback.PREV_CHANNEL
-                                            feedbackTriggerKey++
-                                            onPlayPrevious()
-                                        } else {
-                                            accumulatedSkipSeconds = if (gestureFeedback == PlayerGestureFeedback.REWIND_VOD) accumulatedSkipSeconds + 10 else 10
-                                            gestureFeedback = PlayerGestureFeedback.REWIND_VOD
-                                            feedbackTriggerKey++
-                                            performSeekRelative(-10_000L)
-                                        }
-                                    }
-                                )
-
-                                Spacer(modifier = Modifier.width(22.dp))
-
-                                PlayerCircleButton(
-                                    icon = if (effectiveIsPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = strings.play,
-                                    isPrimary = true,
-                                    playerColors = playerColors,
-                                    focusRequester = playPauseFocus,
-                                    onClick = {
-                                        if (useVlcEngine) {
-                                            vlcIsPlaying = !vlcIsPlaying
-                                        } else {
-                                            playerManager.togglePlayPause()
-                                        }
-                                    }
-                                )
-
-                                Spacer(modifier = Modifier.width(22.dp))
-
-                                PlayerCircleButton(
-                                    icon = if (isLive) Icons.Default.SkipNext else Icons.Default.Forward10,
-                                    contentDescription = "Next / Forward 10s",
-                                    playerColors = playerColors,
-                                    onClick = {
-                                        if (isLive) {
-                                            gestureFeedback = PlayerGestureFeedback.NEXT_CHANNEL
-                                            feedbackTriggerKey++
-                                            onPlayNext()
-                                        } else {
-                                            accumulatedSkipSeconds = if (gestureFeedback == PlayerGestureFeedback.FORWARD_VOD) accumulatedSkipSeconds + 10 else 10
-                                            gestureFeedback = PlayerGestureFeedback.FORWARD_VOD
-                                            feedbackTriggerKey++
-                                            performSeekRelative(10_000L)
-                                        }
-                                    }
-                                )
                             }
                         }
                     }
