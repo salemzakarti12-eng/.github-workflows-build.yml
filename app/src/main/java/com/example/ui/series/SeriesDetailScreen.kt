@@ -33,9 +33,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Shield
@@ -55,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -97,6 +100,7 @@ import com.example.ui.theme.Slate950
 import kotlinx.coroutines.delay
 
 private val GoldStarColor = Color(0xFFFBBF24)
+private val WatchedGreen = Color(0xFF10B981)
 
 private fun extractOriginAndCleanGenre(rawGenre: String?): Pair<String?, String> {
     if (rawGenre.isNullOrBlank()) return null to ""
@@ -117,6 +121,7 @@ private fun formatOriginLabel(code: String, isAr: Boolean): String? {
         "JP" -> if (isAr) "🇯🇵 ياباني" else "🇯🇵 Japanese"
         "GB" -> if (isAr) "🇬🇧 بريطاني" else "🇬🇧 British"
         "TR" -> if (isAr) "🇹🇷 تركي" else "🇹🇷 Turkish"
+        "ET" -> if (isAr) "🇪🇹 إثيوبي" else "🇪🇹 Ethiopian"
         "AR" -> if (isAr) "عربي" else "Arabic"
         "FR" -> if (isAr) "🇫🇷 فرنسي" else "🇫🇷 French"
         "DE" -> if (isAr) "🇩🇪 ألماني" else "🇩🇪 German"
@@ -125,6 +130,11 @@ private fun formatOriginLabel(code: String, isAr: Boolean): String? {
         "RU" -> if (isAr) "🇷🇺 روسي" else "🇷🇺 Russian"
         "CN" -> if (isAr) "🇨🇳 صيني" else "🇨🇳 Chinese"
         "TH" -> if (isAr) "🇹🇭 تايلاندي" else "🇹🇭 Thai"
+        "PK" -> if (isAr) "🇵🇰 باكستاني" else "🇵🇰 Pakistani"
+        "IR" -> if (isAr) "🇮🇷 إيراني" else "🇮🇷 Iranian"
+        "BR" -> if (isAr) "🇧🇷 برازيلي" else "🇧🇷 Brazilian"
+        "CA" -> if (isAr) "🇨🇦 كندي" else "🇨🇦 Canadian"
+        "AU" -> if (isAr) "🇦🇺 أسترالي" else "🇦🇺 Australian"
         "US" -> if (isAr) "🇺🇸 أمريكي" else "🇺🇸 American"
         else -> null
     }
@@ -180,6 +190,11 @@ fun SeriesDetailScreen(
 
     var selectedSeasonNumber by remember(details.seriesId) {
         mutableIntStateOf(details.seasons.firstOrNull()?.seasonNumber ?: 1)
+    }
+
+    // Track episodes clicked during this session so the badge updates immediately upon return
+    val sessionWatchedEpisodes = remember(details.seriesId) {
+        mutableStateMapOf<String, Boolean>()
     }
 
     val currentSeason = details.seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber }
@@ -420,7 +435,10 @@ fun SeriesDetailScreen(
                     val isPlayFirstFocused by playFirstInteraction.collectIsFocusedAsState()
 
                     Button(
-                        onClick = { onPlayEpisode(firstEpisode) },
+                        onClick = {
+                            sessionWatchedEpisodes[firstEpisode.id] = true
+                            onPlayEpisode(firstEpisode)
+                        },
                         interactionSource = playFirstInteraction,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -534,10 +552,15 @@ fun SeriesDetailScreen(
 
             val episodes = currentSeason?.episodes.orEmpty()
             items(episodes, key = { "${it.seasonNumber}_${it.episodeNumber}_${it.id}" }) { episode ->
+                val isSessionWatched = sessionWatchedEpisodes[episode.id] == true
                 EpisodeRowCard(
                     episode = episode,
+                    isSessionWatched = isSessionWatched,
                     isAr = isAr,
-                    onClick = { onPlayEpisode(episode) }
+                    onClick = {
+                        sessionWatchedEpisodes[episode.id] = true
+                        onPlayEpisode(episode)
+                    }
                 )
             }
         }
@@ -547,6 +570,7 @@ fun SeriesDetailScreen(
 @Composable
 private fun EpisodeRowCard(
     episode: SeriesEpisode,
+    isSessionWatched: Boolean,
     isAr: Boolean,
     onClick: () -> Unit
 ) {
@@ -558,12 +582,26 @@ private fun EpisodeRowCard(
         label = "episodeScale"
     )
 
+    val statusRaw = episode.duration.orEmpty()
+    val isWatched = isSessionWatched || statusRaw == "STATUS:WATCHED"
+    val isResume = !isWatched && statusRaw.startsWith("STATUS:RESUME|")
+    val resumeTimestamp = if (isResume) statusRaw.removePrefix("STATUS:RESUME|") else ""
+
     Surface(
-        color = if (isFocused) Slate800 else Slate900,
+        color = when {
+            isFocused -> Slate800
+            isWatched -> Color(0xFF0B1C1A)
+            else -> Slate900
+        },
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(
             width = if (isFocused) 2.5.dp else 1.dp,
-            color = if (isFocused) AccentCyan else Slate800
+            color = when {
+                isFocused -> AccentCyan
+                isWatched -> WatchedGreen.copy(alpha = 0.55f)
+                isResume -> AccentCyan.copy(alpha = 0.45f)
+                else -> Slate800
+            }
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -589,12 +627,26 @@ private fun EpisodeRowCard(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(if (isFocused) AccentCyan else Slate850)
+                    .background(
+                        when {
+                            isFocused -> AccentCyan
+                            isWatched -> WatchedGreen.copy(alpha = 0.2f)
+                            else -> Slate850
+                        }
+                    )
             ) {
                 Icon(
-                    imageVector = Icons.Default.PlayArrow,
+                    imageVector = when {
+                        isWatched -> Icons.Default.CheckCircle
+                        isResume -> Icons.Default.PauseCircle
+                        else -> Icons.Default.PlayArrow
+                    },
                     contentDescription = null,
-                    tint = if (isFocused) Slate950 else AccentCyan,
+                    tint = when {
+                        isFocused -> Slate950
+                        isWatched -> WatchedGreen
+                        else -> AccentCyan
+                    },
                     modifier = Modifier.size(24.dp)
                 )
             }
@@ -617,6 +669,36 @@ private fun EpisodeRowCard(
                         color = Slate400,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (isWatched) {
+                Surface(
+                    color = WatchedGreen.copy(alpha = 0.18f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, WatchedGreen.copy(alpha = 0.7f))
+                ) {
+                    Text(
+                        text = if (isAr) "✓ تمت المشاهدة" else "✓ Watched",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF6EE7B7),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
+            } else if (isResume) {
+                Surface(
+                    color = AccentCyan.copy(alpha = 0.18f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.7f))
+                ) {
+                    Text(
+                        text = if (isAr) "متابعة $resumeTimestamp" else "Resume $resumeTimestamp",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AccentCyan,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                     )
                 }
             }
