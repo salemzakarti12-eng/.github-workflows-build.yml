@@ -76,6 +76,7 @@ class IptvRepository(context: Context) {
 
     private val parentsGuideCache = ConcurrentHashMap<String, ParentsGuideInfo>()
     private val originCache = ConcurrentHashMap<String, String>()
+    private val arabicTranslationCache = ConcurrentHashMap<String, String>()
 
     // Firebase Firestore Cloud Sync
     private val firestore: FirebaseFirestore? by lazy {
@@ -171,6 +172,128 @@ class IptvRepository(context: Context) {
 
     init {
         loadPersistedState()
+    }
+
+    // ==================== AUTOMATIC ARABIC TRANSLATION FOR PLOT ====================
+
+    private fun containsArabicScript(text: String): Boolean {
+        return text.any { ch -> ch in '\u0600'..'\u06FF' || ch in '\u0750'..'\u077F' }
+    }
+
+    private fun translatePlotToArabicIfNeeded(rawPlot: String?): String? {
+        if (rawPlot.isNullOrBlank()) return rawPlot
+        if (!isAr) return rawPlot
+        val trimmed = rawPlot.trim()
+        if (containsArabicScript(trimmed)) return trimmed
+
+        val cacheKey = sha256(trimmed).take(24)
+        arabicTranslationCache[cacheKey]?.let { return it }
+        prefs.getString("ar_plot_$cacheKey", null)?.takeIf { it.isNotBlank() }?.let { saved ->
+            arabicTranslationCache[cacheKey] = saved
+            return saved
+        }
+
+        return try {
+            val encoded = URLEncoder.encode(trimmed.take(1500), "UTF-8")
+            val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t&q=$encoded"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
+
+            metadataHttpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty()
+                    if (body.startsWith("[")) {
+                        val rootArr = JSONArray(body)
+                        val sentencesArr = rootArr.optJSONArray(0)
+                        if (sentencesArr != null) {
+                            val sb = StringBuilder()
+                            for (i in 0 until sentencesArr.length()) {
+                                val part = sentencesArr.optJSONArray(i)?.optString(0).orEmpty()
+                                sb.append(part)
+                            }
+                            val translated = sb.toString().trim()
+                            if (translated.isNotBlank()) {
+                                arabicTranslationCache[cacheKey] = translated
+                                prefs.edit().putString("ar_plot_$cacheKey", translated).apply()
+                                return translated
+                            }
+                        }
+                    }
+                }
+            }
+            trimmed
+        } catch (_: Exception) {
+            trimmed
+        }
+    }
+
+    // ==================== EPISODE WATCH STATUS HELPER ====================
+
+    private fun formatTimeMs(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val mins = totalSec / 60L
+        val secs = totalSec % 60L
+        val hrs = mins / 60L
+        return if (hrs > 0) {
+            String.format(Locale.US, "%d:%02d:%02d", hrs, mins % 60L, secs)
+        } else {
+            String.format(Locale.US, "%02d:%02d", mins, secs)
+        }
+    }
+
+    private fun computeEpisodeStatusTag(
+        seriesTitle: String,
+        episode: SeriesEpisode
+    ): String? {
+        val cleanSeries = seriesTitle
+            .substringBefore(" - S")
+            .substringBefore(" S0")
+            .substringBefore(" S1")
+            .substringBefore(" S2")
+            .substringBefore(" - ")
+            .trim()
+            .lowercase(Locale.US)
+
+        val directKey = "${IptvType.SERIES.name}::${episode.id}"
+        val smartKey = "SMART_EP::$cleanSeries::S${episode.seasonNumber}E${episode.episodeNumber}"
+        val progress = watchProgressCache[directKey] ?: watchProgressCache[smartKey]
+
+        if (progress != null && progress.durationMs > 10_000L) {
+            val ratio = progress.positionMs.toFloat() / progress.durationMs.toFloat()
+            if (ratio >= 0.90f) {
+                return "STATUS:WATCHED"
+            } else if (progress.positionMs > 5_000L) {
+                return "STATUS:RESUME|${formatTimeMs(progress.positionMs)}"
+            }
+        }
+
+        val watchedSet = prefs.getStringSet("completed_episodes_set", emptySet()) ?: emptySet()
+        if (watchedSet.contains(directKey) || watchedSet.contains(smartKey)) {
+            return "STATUS:WATCHED"
+        }
+
+        // Check if user moved past this episode in the same series (e.g., watched S1E1 and moved to S1E2)
+        val recentSeriesEntry = _recentlyWatched.value.firstOrNull { entry ->
+            entry.type == IptvType.SERIES && (
+                entry.streamUrl == episode.streamUrl ||
+                entry.name.equals(seriesTitle, ignoreCase = true) ||
+                (!entry.seriesTitle.isNullOrBlank() && entry.seriesTitle.equals(seriesTitle, ignoreCase = true))
+            )
+        }
+        if (recentSeriesEntry != null) {
+            if (recentSeriesEntry.streamUrl == episode.streamUrl && progress == null) {
+                return "STATUS:WATCHED"
+            }
+            val lastS = recentSeriesEntry.seasonNumber ?: 0
+            val lastE = recentSeriesEntry.episodeNumber ?: 0
+            if (lastS > episode.seasonNumber || (lastS == episode.seasonNumber && lastE > episode.episodeNumber)) {
+                return "STATUS:WATCHED"
+            }
+        }
+
+        return null
     }
 
     // ==================== CLOUD SYNC ENGINE (FIRESTORE) ====================
@@ -360,9 +483,14 @@ class IptvRepository(context: Context) {
         val key = "${item.type.name}::${item.id}"
         val smartKey = buildSmartEpisodeKey(item)
 
-        if (positionMs >= (durationMs * 0.95).toLong()) {
+        if (positionMs >= (durationMs * 0.90).toLong()) {
             watchProgressCache.remove(key)
             if (smartKey != null) watchProgressCache.remove(smartKey)
+
+            val completed = (prefs.getStringSet("completed_episodes_set", emptySet()) ?: emptySet()).toMutableSet()
+            completed.add(key)
+            if (smartKey != null) completed.add(smartKey)
+            prefs.edit().putStringSet("completed_episodes_set", completed).apply()
         } else if (positionMs > 5_000L) {
             val entry = CloudResumeEntry(
                 itemId = item.id,
@@ -721,9 +849,6 @@ class IptvRepository(context: Context) {
         return null
     }
 
-    /**
-     * Global lookup via Apple iTunes Search API + Wikidata for Arabic, Chinese, Korean, Indian, Ethiopian, European works
-     */
     private fun fetchGlobalRatingFromAppleAndWikidata(
         cleanTitle: String,
         isSeries: Boolean
@@ -794,10 +919,6 @@ class IptvRepository(context: Context) {
         return foundRating to foundOrigin
     }
 
-    /**
-     * Global Content Analyzer: combines TVMaze, Apple/Wikidata, Genre, and Plot keywords (Arabic + English)
-     * so works from any country (Arabic, Chinese, Korean, Ethiopian, Indian, European) get an accurate rating.
-     */
     private fun analyzeGlobalContentAndStory(
         cleanTitle: String,
         isSeries: Boolean,
@@ -870,7 +991,6 @@ class IptvRepository(context: Context) {
         val fullContext = "$gLower $pLower"
         val cUpper = detectedRating?.uppercase(Locale.US).orEmpty()
 
-        // Analyze actual story & genre keywords (supports English & Arabic plots)
         val hasHeavyViolence = listOf(
             "murder", "kill", "assassin", "cartel", "mafia", "gang", "blood", "gore", "torture", "war", "massacre", "serial killer",
             "قتل", "جريمة", "عصابة", "مافيا", "دم", "دماء", "تعذيب", "حرب", "انتقام", "سفاح", "إرهاب", "مخدرات"
@@ -907,7 +1027,6 @@ class IptvRepository(context: Context) {
             }
         }
 
-        // If official rating came from Apple Global API, don't mark it as pure guess
         val finalAgeBadge = if (!globalApiRating.isNullOrBlank()) {
             detectedRating
         } else {
@@ -1981,8 +2100,11 @@ class IptvRepository(context: Context) {
                     rawGenreStr.substringAfter("|", "").trim()
                 } else rawGenreStr
 
+                val resolvedTitle = details.title.ifBlank { seriesItem.name }
+                val translatedPlot = translatePlotToArabicIfNeeded(details.plot)
+
                 val (pg, originTag) = fetchImdbParentsGuide(
-                    rawTitle = details.title.ifBlank { seriesItem.name },
+                    rawTitle = resolvedTitle,
                     releaseDate = details.releaseDate,
                     serverAgeRating = details.parentsGuide?.ageRating,
                     isSeries = true,
@@ -1991,9 +2113,23 @@ class IptvRepository(context: Context) {
                     serverCountry = extractedCountry,
                     plot = details.plot
                 )
+
+                val enrichedSeasons = details.seasons.map { season ->
+                    season.copy(
+                        episodes = season.episodes.map { ep ->
+                            val statusTag = computeEpisodeStatusTag(resolvedTitle, ep)
+                            ep.copy(
+                                duration = statusTag ?: ep.duration
+                            )
+                        }
+                    )
+                }
+
                 return@withContext Result.success(
                     details.copy(
+                        plot = translatedPlot,
                         genre = attachOriginToGenre(cleanGenreStr.ifBlank { seriesItem.group }, originTag),
+                        seasons = enrichedSeasons,
                         parentsGuide = pg
                     )
                 )
@@ -2014,20 +2150,20 @@ class IptvRepository(context: Context) {
             val epNum = item.episodeNumber ?: (seasonMap[seasonNum]?.size ?: 0) + 1
             val epList = seasonMap.getOrPut(seasonNum) { mutableListOf() }
             val epTitle = item.name.substringAfter("-").substringAfter(":").trim().ifEmpty { item.name }
-            epList.add(
-                SeriesEpisode(
-                    id = item.id,
-                    seriesId = seriesItem.id,
-                    seasonNumber = seasonNum,
-                    episodeNumber = epNum,
-                    title = epTitle,
-                    streamUrl = item.streamUrl,
-                    containerExtension = "mp4",
-                    coverUrl = item.logoUrl,
-                    plot = if (isAr) "الحلقة $epNum: $epTitle" else "Episode $epNum: $epTitle",
-                    rating = item.rating
-                )
+            val baseEp = SeriesEpisode(
+                id = item.id,
+                seriesId = seriesItem.id,
+                seasonNumber = seasonNum,
+                episodeNumber = epNum,
+                title = epTitle,
+                streamUrl = item.streamUrl,
+                containerExtension = "mp4",
+                coverUrl = item.logoUrl,
+                plot = if (isAr) "الحلقة $epNum: $epTitle" else "Episode $epNum: $epTitle",
+                rating = item.rating
             )
+            val statusTag = computeEpisodeStatusTag(targetTitle, baseEp)
+            epList.add(baseEp.copy(duration = statusTag))
         }
 
         val seasons = seasonMap.entries.sortedBy { it.key }.map { (sNum, eps) ->
@@ -2156,12 +2292,14 @@ class IptvRepository(context: Context) {
             plot = resolvedPlot
         )
 
+        val translatedPlot = translatePlotToArabicIfNeeded(resolvedPlot)
+
         MovieDetailsInfo(
             movieId = movieItem.id,
             title = resolvedTitle,
             coverUrl = resolvedCover,
             backdropUrl = resolvedBackdrop,
-            plot = resolvedPlot,
+            plot = translatedPlot,
             cast = resolvedCast,
             director = resolvedDirector,
             genre = attachOriginToGenre(resolvedGenre, originTag),
