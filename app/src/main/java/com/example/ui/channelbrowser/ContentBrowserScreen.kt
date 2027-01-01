@@ -187,6 +187,10 @@ private fun detectPosterOriginBadge(item: IptvItem, isAr: Boolean): String? {
         combined.contains("turkey") || combined.contains("turkish") || combined.contains("تركي") ->
             if (isAr) "🇹🇷 تركي" else "🇹🇷 TR"
 
+        combined.contains("ethiopia") || combined.contains("ethiopian") || combined.contains("amharic") ||
+            combined.contains("إثيوبي") || combined.contains("اثيوبي") || combined.contains("حبشي") ->
+            if (isAr) "🇪🇹 إثيوبي" else "🇪🇹 ET"
+
         combined.contains("arabic") || combined.contains("egypt") || combined.contains("saudi") ||
             combined.contains("lebanon") || combined.contains("syria") || combined.contains("gulf") ||
             combined.contains("عربي") || combined.contains("مصري") || combined.contains("خليجي") ||
@@ -208,7 +212,9 @@ private fun detectPosterOriginBadge(item: IptvItem, isAr: Boolean): String? {
         combined.contains("russia") || combined.contains("russian") || combined.contains("روسي") ->
             if (isAr) "🇷🇺 روسي" else "🇷🇺 RU"
 
-        combined.contains("china") || combined.contains("chinese") || combined.contains("صيني") ->
+        combined.contains("china") || combined.contains("chinese") || combined.contains("mandarin") ||
+            combined.contains("cantonese") || combined.contains("hong kong") || combined.contains("taiwan") ||
+            combined.contains("صيني") ->
             if (isAr) "🇨🇳 صيني" else "🇨🇳 CN"
 
         combined.contains("thailand") || combined.contains("thai") || combined.contains("تايلاندي") ->
@@ -351,6 +357,8 @@ fun ContentBrowserScreen(
         ) {
             if (tvShowCategoriesPage) {
                 val firstCategoryFocus = remember { FocusRequester() }
+                val categoriesGridFocus = remember { FocusRequester() }
+
                 LaunchedEffect(screen, tvShowCategoriesPage) {
                     try {
                         delay(120L)
@@ -439,7 +447,14 @@ fun ContentBrowserScreen(
                             onValueChange = { categorySearchQuery = it },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    focusManager.clearFocus()
+                                    try {
+                                        categoriesGridFocus.requestFocus()
+                                    } catch (_: Exception) {}
+                                }
+                            ),
                             placeholder = {
                                 Text(
                                     text = strings.searchInCategories,
@@ -480,7 +495,17 @@ fun ContentBrowserScreen(
                                 focusedTextColor = PureWhite,
                                 unfocusedTextColor = PureWhite
                             ),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                                        focusManager.clearFocus()
+                                        try {
+                                            categoriesGridFocus.requestFocus()
+                                        } catch (_: Exception) {}
+                                        true
+                                    } else false
+                                }
                         )
 
                         if (screen == Screen.LIVE_CHANNELS) {
@@ -497,7 +522,9 @@ fun ContentBrowserScreen(
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .focusRequester(categoriesGridFocus)
                     ) {
                         item(key = "tv_cat_all") {
                             TvCategoryTileCard(
@@ -545,6 +572,20 @@ fun ContentBrowserScreen(
                     }
                 }
             } else {
+                val resultsGridFocus = remember { FocusRequester() }
+                val firstResultItemFocus = remember { FocusRequester() }
+
+                val moveFocusToResults: () -> Unit = {
+                    focusManager.clearFocus()
+                    try {
+                        firstResultItemFocus.requestFocus()
+                    } catch (_: Exception) {
+                        try {
+                            resultsGridFocus.requestFocus()
+                        } catch (_: Exception) {}
+                    }
+                }
+
                 val activeCategoryTitle = remember(selectedCategory, currentLanguage) {
                     when {
                         selectedCategory.equals("All", true) || selectedCategory == "الكل" -> strings.all
@@ -640,7 +681,7 @@ fun ContentBrowserScreen(
                             keyboardActions = KeyboardActions(
                                 onSearch = {
                                     recordSearchTerm(searchQuery)
-                                    focusManager.clearFocus()
+                                    moveFocusToResults()
                                 }
                             ),
                             placeholder = {
@@ -683,7 +724,17 @@ fun ContentBrowserScreen(
                                 focusedTextColor = PureWhite,
                                 unfocusedTextColor = PureWhite
                             ),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown && items.isNotEmpty()) {
+                                        if (searchQuery.isNotBlank()) {
+                                            recordSearchTerm(searchQuery)
+                                        }
+                                        moveFocusToResults()
+                                        true
+                                    } else false
+                                }
                         )
 
                         if (screen == Screen.LIVE_CHANNELS) {
@@ -714,14 +765,17 @@ fun ContentBrowserScreen(
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .focusRequester(resultsGridFocus)
                     ) {
-                        itemsIndexed(items, key = { idx, item -> "${item.id}_$idx" }) { _, item ->
+                        itemsIndexed(items, key = { idx, item -> "${item.id}_$idx" }) { idx, item ->
                             ContentGridCard(
                                 item = item,
                                 isVodPoster = isVodPoster,
                                 isAr = isAr,
                                 sectionColors = sectionColors,
+                                focusRequester = if (idx == 0) firstResultItemFocus else null,
                                 onClick = {
                                     if (searchQuery.isNotBlank()) {
                                         recordSearchTerm(searchQuery)
@@ -1611,6 +1665,7 @@ private fun ContentGridCard(
     isVodPoster: Boolean,
     isAr: Boolean,
     sectionColors: SectionThemeColors,
+    focusRequester: FocusRequester? = null,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
@@ -1660,6 +1715,7 @@ private fun ContentGridCard(
                 },
                 shape = RoundedCornerShape(16.dp)
             )
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .focusable(interactionSource = interaction)
             .onPreviewKeyEvent { event ->
                 val isSelectKey = event.key == Key.DirectionCenter ||
